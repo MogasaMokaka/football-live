@@ -1,0 +1,61 @@
+# Football Live
+
+Free Telegram live-football bot. The owner plans, Claude codes.
+
+## Working rules
+- Every change is dry-run tested before it goes live.
+- Never print, log or commit any token. Mask them: first 6 chars + `***`. Telegram URLs contain the token, so never log a request URL either.
+- If something else is found broken, fix it, then list every change in plain words in the final summary.
+- The repo is PUBLIC: `.env`, `.dev.vars` and `data/` must never be tracked. Check `git status` before each push.
+- 100% FREE, no paid plans, ever.
+
+## Plan
+
+### Telegram
+- Supergroup with Topics on. 6 bots, all admins: General, Premier League, La Liga, Serie A, Bundesliga, Ligue 1. Only bots post; members are read-only.
+- Topics (created in a later phase by the General bot):
+  - Per league, a main topic: kickoff, goals, red cards, HT, FT, lineups, tables.
+  - Per league, a "🎙 <League> Live" topic: key moments every 2-3 min, up to 5 min when busy.
+  - General: daily overview, big moments, live board edited every 5 min, day results, weekend round-up, rare notices.
+- Bot error alerts go privately to the owner, not the group.
+
+### Data
+- ESPN public JSON: `site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard` and `/summary?event=ID`.
+- Leagues: eng.1, esp.1, ita.1, ger.1, fra.1.
+- Backups: football-data.org free (delayed results/tables), TheSportsDB free (badges, optional).
+
+### Live engine
+- Cloudflare Worker, one per-minute cron, work split per league.
+- Light scoreboard every minute for score, goals, red cards, KO/HT/FT.
+- The heavy summary (~430 KB) is fetched only when needed: lineups ~1h before KO, after a goal (assist text), at HT/FT, and every 2-3 min for key moments.
+- Non-live posts (morning fixtures, nightly results, round summaries, top scorers) run on GitHub Actions (public repo).
+
+### Database: Cloudflare D1
+- Save only on change; indexes on match/event IDs.
+- Tables: matches, posted_events (with Telegram message IDs), results (also read by the owner's separate prediction-model project), settings (topic IDs, pinned IDs).
+
+### Messages
+- Always name the match and minute, e.g. "🎙 Arsenal 1–0 Chelsea | 73' ...".
+- Full team names; short codes only if a message gets too long.
+- Telegram rich messages (headings, boxes, expandable sections) for lineups/FT/daily posts; goal alerts short and plain.
+- VAR ruled-out goal = reply to the original goal message + edit the original. Scorer corrections = edit.
+- No duplicate posts ever. No prediction picks in this group.
+
+### Free limits
+- Workers Free: 10 ms CPU per run, 50 subrequests per run, 5 cron triggers per account.
+- D1 Free: 5M row reads/day, 100k row writes/day.
+
+## Facts learned in Phase 1 (details in REPORT_PHASE1.md)
+- ESPN rejects date ranges (`dates=A-B` gives HTTP 400). Use one `dates=YYYYMMDD` per call; the day is US Eastern. The default board can still show yesterday.
+- Ruled-out goals appear ONLY in summary `commentary` as type `Deleted After Review`, never in `keyEvents` or scoreboard `details`.
+- The type `VAR - Referee decision cancelled` does not mean a goal was cancelled (it also covers goals and penalties given). Always read the text.
+- A second yellow is type `Red Card` with text starting "Second yellow card to".
+- For own goals, `team` is the side that benefits; the text names the player's own club.
+- Commentary `play.id` is not unique: a foul and its free kick share one. `sequence` is unique within a response.
+- Abbreviations repeat across leagues (BRE = Brentford and Brest). Use team IDs as keys.
+- Names inside ESPN text differ from `displayName` (Malaga/Málaga, Hamburger SV/Hamburg SV). Build names from `displayName`.
+- Parse at most one summary per Worker run; give each league its own run.
+- Telegram allows about 20 messages per minute in one group.
+
+## Progress
+- Phase 1 (setup + read-only checks): tools, logins, repo, ESPN checks and probe script done. All 6 bot tokens valid. STILL OPEN: group ID, owner chat ID, and the group, bot-rights and member-permission checks (General bot has received no messages). Run `node scripts/check_telegram.js` to finish.
