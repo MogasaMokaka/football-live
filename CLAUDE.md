@@ -58,4 +58,5 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Telegram allows about 20 messages per minute in one group.
 
 ## Progress
-- Phase 1 (setup + read-only checks): tools, logins, repo, ESPN checks and probe script done. All 6 bot tokens valid. STILL OPEN: group ID, owner chat ID, and the group, bot-rights and member-permission checks (General bot has received no messages). Run `node scripts/check_telegram.js` to finish.
+- Phase 1 (setup + read-only checks): DONE 2026-12-12. All 6 tokens valid, all bots are admins, IDs saved in `.env`, ESPN checks done, probe script written but not yet run.
+- Waiting on the owner: give the bots "Manage Topics", and turn off member permissions in the group. Re-check with `node scripts/check_telegram.js`.

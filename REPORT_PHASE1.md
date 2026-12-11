@@ -16,7 +16,14 @@ Node 26.15.0, npm 11.21.3, git 2.56.1, gh 2.106.1, Python 3.12.10. Nothing neede
 | Bundesliga | valid | @jaqcusbundesbot |
 | Ligue 1 | valid | @jaqcusligue1bot |
 
-**Not finished.** `getUpdates` on the General bot returned nothing: no "test" message and no /start. No webhook is set. Without the group ID these could not be checked: group title, supergroup/forum status, bot admin rights, member permissions, owner chat ID.
+Group: "Football Live Score". It is a supergroup with Topics on. The group ID and owner chat ID are saved in `.env`. No webhook is set.
+
+| Check | Result |
+|---|---|
+| All 6 bots are admins | Yes |
+| Pin messages, delete messages | Yes, all 6 |
+| Manage topics | **Missing on all 6** |
+| Members can't send messages | **No. Members can currently send messages and media, change group info, invite people and pin** |
 
 ### Rich messages
 Official docs: latest version is Bot API 10.5 (22 November 2026). Rich messages arrived in 10.1.
@@ -115,7 +122,7 @@ Start about 14:45 to catch the lineups. Keep the PC awake.
 It stops about 10 minutes after full time. The script has been syntax-checked but not run.
 
 ## Problems / decisions needed
-1. **Telegram checks are blocked** until the General bot receives a new message in the group and a private /start.
+1. **Two group settings need the owner.** Turn on "Manage Topics" for the bots (the General bot needs it to create topics), and turn off all member permissions so only bots post.
 2. **VAR ruled-out goals need the summary.** The scoreboard can show the score going down, but the explanation is only in the summary commentary. Plan: a score drop triggers a summary fetch.
 3. **Key moments every 2-3 minutes is not always possible** at one summary per run. Suggested: accept up to 5 minutes on busy afternoons, as the plan already allows.
 4. **How to split leagues into separate runs.** The free plan has 5 cron triggers for the whole account, so any already used by other projects count. Suggested: one cron that calls one run per league. Cloudflare's limits pages do not clearly say each such run gets its own 10 ms, so test this first in Phase 2.
