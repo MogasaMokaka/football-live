@@ -67,6 +67,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Big events are mirrored to the Live topic with `@live` keys (store.js `withMirrors`). Edits and replies must always go through this.
 - `/pause` marks messages as skipped; they must never come out later.
 - The General bot has a webhook, so getUpdates does not work. `scripts/setup_webhook.js` sets it again; `scripts/test_webhook.js` tests it.
+- `scripts/replay_show.js` replays finished matches into the group with the Worker's own code and an in-memory database (rehearsal unless `--live`). `scripts/replay_cleanup.js --live` deletes what it posted (IDs in `data/replay_log.jsonl`). Run neither during matches.
 - `scripts/test_queue_live.js` posts real test messages in the group and deletes them. Do not run it during matches.
 - ESPN goal clocks are capped at 45'/90' in stoppage time, so also compare the displayed minute.
 

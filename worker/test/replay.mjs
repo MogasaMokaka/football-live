@@ -45,7 +45,8 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
   return t;
 }
 
-export async function replay(league, id, { live = false, mutate, refuse, onMinute, report } = {}) {
+// What ESPN would have shown for a finished match at any moment. Also used by scripts/replay_show.js.
+export function simulate(league, id, { mutate } = {}) {
   const full = read(`${league}_summary_${id}.json`);
   const boardFile = fs.readdirSync(DIR).find((f) => f.startsWith(`${league}_scoreboard_2`) && read(f).events.some((e) => e.id === id));
   const ev = read(boardFile).events.find((e) => e.id === id);
@@ -67,7 +68,7 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
     details.push({ from: x.at, to: x.at + 100, d: { type: { text: 'Goal' }, clock: { value: p.clock.value, displayValue: x.c.time.displayValue }, team: { id: comp.team.id }, scoringPlay: true, redCard: false, ownGoal: false, penaltyKick: false, shootout: false, athletesInvolved: [{ id: p.participants?.[0]?.athlete?.id ?? 'x', displayName: p.participants?.[0]?.athlete?.displayName }] } });
     x.at += 110;
   }
-  let now;
+  let now = 0;
   const clockAt = () => (now >= marks.ft ? 5400 : now >= marks.sh ? Math.min(5400, 2700 + now - marks.sh) : now >= marks.ht ? 2700 : Math.min(2700, now - marks.ko));
   const board = () => {
     const e = structuredClone(ev), c = e.competitions[0];
@@ -80,7 +81,11 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
     return { events: [e] };
   };
   const summary = () => ({ ...full, keyEvents: key.filter((k) => now >= k.at), commentary: commentary.filter((x) => now >= x.at).map((x) => x.c), rosters: now >= marks.ko - 3600 ? full.rosters : [] });
+  return { full, marks, setNow: (x) => { now = x; }, board, summary };
+}
 
+export async function replay(league, id, { live = false, mutate, refuse, onMinute, report } = {}) {
+  const { full, marks, setNow, board, summary } = simulate(league, id, { mutate });
   const counts = { board: 0, summary: 0, maxSubrequests: 0 };
   let sub = 0, t2 = 0;
   // Each run has its own subrequest count, like separate Worker runs.
@@ -99,8 +104,8 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
   const log = console.log, err = console.error; const errors = [];
   console.log = () => {}; console.error = (x) => errors.push(x);
   let idleEspn = 0;
-  for (now = Math.floor(marks.ko - 100 * 60); now < marks.ft + 40 * 60; now += 60) {
-    t2 = now;
+  for (let now = Math.floor(marks.ko - 100 * 60); now < marks.ft + 40 * 60; now += 60) {
+    setNow(now); t2 = now;
     const b = counts.board + counts.summary;
     await onMinute?.(env, now, marks, telegram);
     const io = { now: () => t2, sleep: async (ms) => { t2 += ms / 1000; } };
