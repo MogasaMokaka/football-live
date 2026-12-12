@@ -54,6 +54,7 @@ export function parseSummary(json) {
   const events = (json.keyEvents || []).filter((k) => k.scoringPlay || k.type?.text === 'Red Card').filter((k) => !k.shootout).map((k) => ({
     goal: !!k.scoringPlay, type: k.type.text, t: k.team?.id === home.team.id ? 'home' : 'away',
     v: k.clock?.value ?? 0, d: k.clock?.displayValue || '', people: who(k), text: k.text || '',
+    w: Math.floor(Date.parse(k.wallclock) / 1000) || null, // real time, used to measure our delay
   }));
   const plays = [];
   const seen = new Set();

@@ -19,13 +19,24 @@ const LEAGUES = [
 ];
 const GUIDE = `<h2>⚽ Welcome to Football Live</h2>
 <p>Live football from Europe's top 5 leagues, free. Only the bots post here.</p>
-<h3>Where to look</h3>
+<h3>📍 General</h3>
 <ul>
-<li><b>General</b>: the day's fixtures, the biggest moments and the day's results</li>
-<li><b>Each league's main topic</b> (${ENGLAND} 🇪🇸 🇮🇹 🇩🇪 🇫🇷): goals, red cards, lineups, results and tables</li>
-<li><b>Each 🎙 Live topic</b>: key moments every few minutes while matches are on</li>
+<li>🌅 <b>Morning</b>: today's games and the big one</li>
+<li>🔴 <b>Live scores board</b>: one message, updated every 5 minutes during matches</li>
+<li>🔥 <b>Big moments</b>: late goals, hat-tricks, comebacks, leaders dropping points</li>
+<li>🌙 <b>Night</b>: all the day's results</li>
+<li>🗓 <b>Monday</b>: weekend round-up</li>
 </ul>
-<blockquote>🔕 <b>Too many alerts?</b> Mute the leagues you don't follow: open the topic, tap its name at the top, then tap Mute.</blockquote>`;
+<h3>⚽ League topics ${ENGLAND} 🇪🇸 🇮🇹 🇩🇪 🇫🇷</h3>
+<ul>
+<li>📊 <b>Pinned table</b>, updated after every match</li>
+<li>📅 <b>Morning</b>: fixtures, form and last meetings</li>
+<li>📋 <b>Matches</b>: line-ups, goals, red cards, half-time and full-time</li>
+<li>🌙 <b>Night</b>: results, scorers and the new table</li>
+</ul>
+<h3>🎙 Live topics</h3>
+<p>The same goals, plus saves, chances, cards and subs every few minutes.</p>
+<blockquote>🔕 <b>Too many alerts?</b> Open a topic, tap its name at the top, then tap Mute. All times are Dar es Salaam time.</blockquote>`;
 
 const cfg = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : { leagues: {}, guide_message_id: null };
 const save = () => fs.writeFileSync(FILE, JSON.stringify(cfg, null, 2) + '\n');

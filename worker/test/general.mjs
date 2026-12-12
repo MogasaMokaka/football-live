@@ -193,4 +193,38 @@ await test('clock: D1 warning once a day, tables and board are started at the ri
   await c.record(0, 70_000); assert.equal(warned(), 2); now += 86400; await c.record(10, 10); assert.equal(warned(), 2);
   Date.now = real; console.error = quiet.error;
 });
+await test('clock extras: GitHub started once per quarter, retried, owner told; health report once a day', async () => {
+  const real = Date.now; now = 1_797_120_000; now -= now % 86400; Date.now = () => now * 1000; console.error = () => {}; // midnight UTC
+  const kv = new Map(), storage = { get: async (k) => kv.get(k), put: async (k, v) => void kv.set(k, structuredClone(v)), delete: async (k) => void kv.delete(k) };
+  const q = setup(); let answer = { ok: true }, starts = 0; const health = [], told = () => q.telegram.calls.filter((c) => c.chat_id === '42').length;
+  const SELF = { dispatch: async () => { starts++; return answer; }, health: async (u) => { health.push([now % 86400 / 3600, u?.day]); return { ok: health.length > 1, error: 'x', usage: { r: 1, w: 0 } }; } };
+  const make = (token) => new Clock({ storage }, { ...q.env, GH_DISPATCH_TOKEN: token, SELF }); let c = make(undefined);
+  const run = async (min) => { for (let i = 0; i < min; i++) { await c.extras(now); now += 60; } };
+  await run(15); assert.equal(starts, 0); c = make('t');
+  await run(30); assert.equal(starts, 2);
+  answer = { ok: false, error: 'GitHub answered 503: x' }; await run(15); assert.equal(starts, 5); assert.equal(told(), 1);
+  answer = { ok: false, final: true, error: 'GitHub answered 401: Bad credentials' }; await run(15); assert.equal(starts, 6); assert.equal(told(), 2);
+  answer = { ok: true }; kv.set('usage', { day: new Date((now - 86400) * 1000).toISOString().slice(0, 10), r: 5, w: 5 });
+  await run(24 * 60 - 75); assert.equal(starts, 6 + 91); assert.equal(health.length, 2); assert.equal(health[0][0], 4.5); assert.ok(health[0][1]);
+  Date.now = real; console.error = quiet.error;
+});
+const { dispatchDaily, healthReport } = await import('../src/ops.js');
+await test('GitHub start: right call, errors explained, token never shown', async () => {
+  let seen; const gh = (status, body) => { globalThis.fetch = async (u, i) => { seen = [u, i]; return new Response(body, { status }); }; return dispatchDaily({ GH_DISPATCH_TOKEN: 'secret' }); };
+  assert.deepEqual(await gh(200, ''), { ok: true }); assert.match(seen[0], /daily\.yml\/dispatches$/); assert.equal(seen[1].body, '{"ref":"main"}');
+  const bad = await gh(401, '{"message":"Bad credentials"}'); assert.ok(bad.final && /401: Bad credentials.*expired/.test(bad.error) && !bad.error.includes('secret'));
+  assert.ok(!(await gh(500, 'oops')).final);
+});
+await test('health report: counts, delay, limits, GitHub runs', async () => {
+  const day0 = 1_797_120_000 - (1_797_120_000 % 86400); now = day0 + 86400 + 4.5 * 3600; const q = setup(), base = globalThis.fetch;
+  globalThis.fetch = async (u, i) => (u.includes('api.github') ? new Response(JSON.stringify({ total_count: u.includes('success') ? 96 : 1 }), { headers: { 'github-authentication-token-expiration': new Date((now + 10.5 * 86400) * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' } }) : base(u, i));
+  const ko = day0 + 50000, iso = new Date(ko * 1000).toISOString();
+  q.exec(game('7', 'eng.1', 'Leeds', 'Hull', ko, 'done', 2, 0) + `UPDATE matches SET state='{"goals":[{"n":1,"d":"9''","w":${ko + 500}},{"n":2,"d":"80''","w":${ko + 900}},{"n":3,"d":"81''","w":${ko + 99000}}],"reds":[]}';`);
+  for (const [k, at] of [['7:goal:1', ko + 540], ['7:goal:2', ko + 1020], ['7:goal:3', ko + 1100]]) { q.exec(`INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, posted_at, sent_at) VALUES ('${k}','7','eng.1','goal','main','sent',0,${at})`); q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal','post','t')`); }
+  q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal_edit','edit','t'); INSERT INTO daily_posts VALUES ('A1','eng.1',5,${ko}),('preview:A1','eng.1',5,${ko})`);
+  const r = await healthReport({ ...q.env, GH_DISPATCH_TOKEN: 't' }, { r: 250000, w: 900, cpu: 2, peak: { r: { h: 15, c: 90000 }, w: { h: 15, c: 400 } } }, now);
+  const text = q.telegram.calls.at(-1).text; assert.ok(r.ok);
+  for (const x of [/Premier League: 4 new, 1 edits/, /General: 0 new/, /Errors: none/, /2 run\(s\) stopped/, /250,000 \(5% of the free limit\), busiest hour 18:00 with 90,000/, /900 \(under 1%\)/, /average 80 s over 2, slowest 2 min 0 s \(Leeds v Hull, 80'\)/, /96 OK, 1 failed/, /expires in 10 days/]) assert.match(text, x);
+  await healthReport(q.env, null, now); assert.match(q.telegram.calls.at(-1).text, /no data for this day[\s\S]*not available/);
+});
 assert.equal(LEAGUES.length, 5);

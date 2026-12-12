@@ -311,6 +311,7 @@ export function applySummary(m, s, now) {
       continue;
     }
     const before = F.goal(m, g);
+    if (e.w) g.w = e.w;
     if (!g.id && e.people[0]) { g.id = e.people[0].id; g.name = e.people[0].name; g.v = e.v; g.d = e.d; g.og = e.type === 'Own Goal' ? 1 : 0; g.pen = /^Penalty/.test(e.type) ? 1 : 0; }
     const as = !g.og && !g.pen ? e.people[1]?.name : null;
     if (as) g.as = as; else delete g.as;
@@ -324,6 +325,7 @@ export function applySummary(m, s, now) {
     const e = !r.off && s.events.find((x) => x.type === 'Red Card' && x.t === r.t && (r.id ? x.people[0]?.id === r.id : Math.abs(x.v - r.v) <= 120));
     if (!e) continue;
     const before = F.red(m, r);
+    if (e.w) r.w = e.w;
     if (!r.id && e.people[0]) { r.id = e.people[0].id; r.name = e.people[0].name; }
     if (/^Second yellow card\b/.test(e.text)) r.sy = 1;
     // A VAR upgrade becomes part of the red card message instead of a separate line after it.

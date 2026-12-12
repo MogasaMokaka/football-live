@@ -72,4 +72,9 @@ Example answer:
 The scores board, big moments and result posts have passed tests and replays, but have not run during real matches.
 
 ## Team codes (added 12 December 2026, deployed 08:15 EAT)
-Tables use fixed codes from `config/team_codes.json` for all 96 teams. A team that is not in the file gets ESPN's code if it fits the name and is free in its league, otherwise letters of its name, and the owner is told once. "MCF" was ESPN's code for Málaga (Málaga Club de Fútbol); it is now MAL.
+Tables use fixed codes from `config/team_codes.json` for all 96 teams. A team that is not in the file gets ESPN's code if it fits the name and is free in its league, otherwise letters of its name, and the owner is told once. "MCF" was ESPN's code for Málaga (Málaga Club de Fútbol); it is now MLG. Marseille is MAR and Lyon is LYO.
+
+## Health report and timer (12 December 2026, deployed 08:26 EAT)
+- **Health report:** private, 07:30 every day, about the day before from 03:00 to 03:00 (the day D1 counts): messages per bot, errors, CPU-limit stops, D1 use and busiest hour, delay of goals and red cards, GitHub runs.
+- The delay is measured from the time ESPN gives the event to our first message. CPU stops are counted from the error text; a sending run that was cut off is listed separately, because its reason is not visible to the bot.
+- **Timer:** the Worker starts the daily posts every 15 minutes once the secret `GH_DISPATCH_TOKEN` is stored. Three tries, then a private alert. GitHub's cron stays as the backup.

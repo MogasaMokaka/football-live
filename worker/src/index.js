@@ -1,6 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { LEAGUES, runBoard, runLeague, runSummary, runTable } from './core.js';
+import { LEAGUES, isCpu, runBoard, runLeague, runSummary, runTable } from './core.js';
 import { firstReport, resultsFeed, webhook } from './control.js';
+import { dispatchDaily, healthReport } from './ops.js';
 import { flush } from './sender.js';
 import { alert, meter } from './store.js';
 import { isDry, tellOwner } from './telegram.js';
@@ -21,6 +22,8 @@ export class Runner extends WorkerEntrypoint {
   async report(id) { await firstReport(this.env, id, await clock(this.env).usage(), seconds()); }
   table(league) { return runTable(this.env, league, seconds()); }
   board(clocks, before) { return runBoard(this.env, clocks, before, seconds()); }
+  dispatch() { return dispatchDaily(this.env); }
+  health(usage) { return healthReport(this.env, usage, seconds()); }
   startClock() { return clock(this.env).start(); }
 }
 
@@ -45,12 +48,37 @@ export class Clock extends DurableObject {
       await this.ctx.storage.put('tickAlert', seconds());
       await tellOwner(this.env, `⚠️ Football Live: a whole minute failed: ${String(e.message).slice(0, 300)}`);
     }
+    // On its own, so it can never hold up or break the minute's matches.
+    try { await this.extras(seconds()); } catch (e) { console.error('extras failed:', e.message); }
+  }
+  // Every 15 minutes: start the daily posts on GitHub (its own timer is only the backup). At 07:30: the health report.
+  async extras(now) {
+    const x = (await this.ctx.storage.get('extras')) || {}, before = JSON.stringify(x);
+    const slot = Math.floor(now / 900), day = Math.floor(now / 86400), { SELF } = this.env;
+    if (this.env.GH_DISPATCH_TOKEN && !isDry(this.env) && x.slot !== slot) {
+      const r = await SELF.dispatch().catch((e) => ({ ok: false, error: e.message }));
+      x.tries = r.ok ? 0 : (x.tries || 0) + 1;
+      // Two more tries in the next minutes, then the owner is told and the next quarter starts fresh.
+      if (r.ok || r.final || x.tries >= 3) { x.slot = slot; x.tries = 0; if (!r.ok) await alert(this.env, 'general', `The daily posts could not be started. ${r.error}`, now); }
+    }
+    const since = now % 86400;
+    if (!isDry(this.env) && x.health !== day && since >= 4.5 * 3600 && since < 9 * 3600) {
+      const u = await this.usage(), prev = await this.ctx.storage.get('usage:prev'), want = new Date((day - 1) * 86400e3).toISOString().slice(0, 10);
+      const r = await SELF.health([u, prev].find((y) => y?.day === want) || null).catch((e) => ({ ok: false, error: e.message }));
+      if (r.usage) await this.record(r.usage.r, r.usage.w);
+      if (r.ok) x.health = day; else await alert(this.env, 'general', `The health report failed: ${r.error}`, now);
+    }
+    if (JSON.stringify(x) !== before) await this.ctx.storage.put('extras', x);
   }
   // Daily totals for /status. Cloudflare's limits reset at midnight UTC.
-  async record(r, w, espn = {}, error = 0) {
+  async record(r, w, espn = {}, error = 0, cpu = 0, cut = 0) {
     const day = new Date().toISOString().slice(0, 10), old = await this.usage();
     const u = old?.day === day ? old : { day, r: 0, w: 0, espn: old?.espn };
-    const now = { day, r: u.r + r, w: u.w + w, espn: { ...u.espn, ...espn }, told: u.told || '', errors: [...(old?.errors || []), ...(error ? [seconds()] : [])].slice(-20) };
+    if (old && old !== u) await this.ctx.storage.put('usage:prev', old); // kept for the health report
+    // The busiest hour of the day for reads and writes.
+    const h = new Date().getUTCHours(), hour = u.hour?.h === h ? { h, r: u.hour.r + r, w: u.hour.w + w } : { h, r, w };
+    const peak = Object.fromEntries(['r', 'w'].map((k) => [k, hour[k] > (u.peak?.[k]?.c || 0) ? { h, c: hour[k] } : u.peak?.[k] || { h, c: 0 }]));
+    const now = { hour, peak, cpu: (u.cpu || 0) + cpu, cut: (u.cut || 0) + cut, day, r: u.r + r, w: u.w + w, espn: { ...u.espn, ...espn }, told: u.told || '', errors: [...(old?.errors || []), ...(error ? [seconds()] : [])].slice(-20) };
     // Told once a day for each limit.
     const high = [['r', 'reads', 5e6], ['w', 'writes', 1e5]].filter(([k, , max]) => now[k] >= max * 0.7 && !now.told.includes(k));
     now.told += high.map(([k]) => k).join('');
@@ -66,14 +94,14 @@ export class Clock extends DurableObject {
     const table = LEAGUES.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
     if (!due.length && !table && !mon.board.live) return;
     const runs = await Promise.allSettled(due.map((l) => SELF.league(l)));
-    let r = 0, w = 0;
+    let r = 0, w = 0, cpu = 0;
     const espn = {}, failed = [], clocks = {}, seen = {};
     const count = (u) => { r += u.r; w += u.w; };
     for (const [i, x] of runs.entries()) {
       const l = due[i];
-      if (x.status === 'rejected') { failed.push([l, `run failed: ${x.reason?.message || x.reason}`]); delete mon.wake[l]; continue; }
+      if (x.status === 'rejected') { failed.push([l, `run failed: ${x.reason?.message || x.reason}`]); if (isCpu(x.reason)) cpu++; delete mon.wake[l]; continue; }
       const v = (seen[l] = x.value);
-      count(v.usage);
+      count(v.usage); cpu += v.cpu || 0;
       if (v.espn) espn[l] = v.espn;
       if (v.wake) mon.wake[l] = v.wake; else delete mon.wake[l];
       Object.assign(clocks, v.clocks);
@@ -85,7 +113,7 @@ export class Clock extends DurableObject {
     if (table) {
       mon.tables[table] = mon.tables[table].filter((t) => t > now);
       try { const t = await SELF.table(table); count(t.usage); if (t.queued) await this.kick(table); } catch (e) {
-        mon.tables[table].push(now + 600);
+        mon.tables[table].push(now + 600); if (isCpu(e)) cpu++;
         if (!/^ESPN/.test(e.message)) failed.push([table, `table: ${e.message}`]);
       }
     }
@@ -96,12 +124,12 @@ export class Clock extends DurableObject {
         count(b.usage);
         mon.board = { live: b.live, hash: b.hash, at: now };
         if (b.queued) await this.kick('general');
-      } catch (e) { failed.push(['general', `scores board: ${e.message}`]); }
+      } catch (e) { failed.push(['general', `scores board: ${e.message}`]); if (isCpu(e)) cpu++; }
     }
     const usage = await this.usage();
     const alerts = [...failed, ...watch(mon.watch, seen, now, (usage?.errors || []).concat(failed.map(() => now)))];
     await this.ctx.storage.put('mon', mon);
-    await this.record(r, w, espn, failed.length);
+    await this.record(r, w, espn, failed.length, cpu);
     for (const [l, text] of alerts) await alert(this.env, l, text, seconds());
   }
   kick(who) { return this.env.SENDER.get(this.env.SENDER.idFromName(who)).kick(who); }
@@ -117,11 +145,15 @@ export class Sender extends DurableObject {
   }
   async alarm() {
     const league = await this.ctx.storage.get('league'), env = meter(this.env);
+    // Still marked busy means the previous run was killed before it could finish.
+    const cut = (await this.ctx.storage.get('busy')) ? 1 : 0;
+    await this.ctx.storage.put('busy', 1);
     let next = 60; // after an unexpected problem, look again in a minute
     let failed = 0;
     try { next = await flush(env, league, io); } catch (e) { failed = 1; await alert(env, league, `sending: ${e.message}`, seconds()); }
     if (next !== null && !(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + next * 1000);
-    await clock(this.env).record(env.usage.r, env.usage.w, {}, failed);
+    await clock(this.env).record(env.usage.r, env.usage.w, {}, failed, 0, cut);
+    await this.ctx.storage.delete('busy');
   }
 }
 

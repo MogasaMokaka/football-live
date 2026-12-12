@@ -3,7 +3,7 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 const { ROOT, env } = require('./lib/tg');
-const KEYS = ['TG_TOKEN_GENERAL', 'TG_TOKEN_EPL', 'TG_TOKEN_LALIGA', 'TG_TOKEN_SERIEA', 'TG_TOKEN_BUNDESLIGA', 'TG_TOKEN_LIGUE1', 'TG_GROUP_ID', 'TG_OWNER_CHAT_ID', 'TG_WEBHOOK_SECRET', 'RESULTS_TOKEN'].filter((k) => !process.argv[2] || k === process.argv[2]);
+const KEYS = ['TG_TOKEN_GENERAL', 'TG_TOKEN_EPL', 'TG_TOKEN_LALIGA', 'TG_TOKEN_SERIEA', 'TG_TOKEN_BUNDESLIGA', 'TG_TOKEN_LIGUE1', 'TG_GROUP_ID', 'TG_OWNER_CHAT_ID', 'TG_WEBHOOK_SECRET', 'RESULTS_TOKEN', 'GH_DISPATCH_TOKEN'].filter((k) => !process.argv[2] || k === process.argv[2]);
 const cwd = path.join(ROOT, 'worker');
 const bin = path.join(cwd, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 for (const k of KEYS) {

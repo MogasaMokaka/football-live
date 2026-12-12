@@ -93,6 +93,8 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Pinned table: key `table:<league>` in posted_events, posted once ever and then edited. Scores board: key `board:<day>`, one message per match day.
 - The Clock object keeps everything it remembers under `mon`; alert rules are pure logic in `watch.js`. ESPN errors are never alerted directly, only through those rules.
 - While paused, skipped edits keep their text: `/resume` sends those whose message is already in the group. New posts from the pause stay skipped.
+- `worker/src/ops.js`: the Clock starts the daily-posts workflow every 15 minutes through the GitHub API (needs the Worker secret `GH_DISPATCH_TOKEN`; without it nothing is started and GitHub's own cron is the only timer), and sends the owner a private health report at 07:30. Both run in the Clock's `extras()`, outside the match minute.
+- The guide text is in `scripts/setup_topics.js`; `node scripts/setup_topics.js guide --live` edits the pinned message.
 - `GET /results` is a read-only feed for the owner's prediction project (header `X-Results-Token`). Do not change its field names without asking.
 
 ## Progress

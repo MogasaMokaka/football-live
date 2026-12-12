@@ -88,7 +88,7 @@ export async function runLeague(rawEnv, league, now, calls) {
         const r = await calls.summary(m.event_id);
         out.espn = now; env.usage.r += r.r; env.usage.w += r.w; env.usage.general += r.general; more += r.queued;
         if (r.fail) out.noDetails = r.fail;
-      } catch (e) { problem ??= new Error(`summary ${m.event_id}: ${e.message}`); }
+      } catch (e) { problem ??= new Error(`summary ${m.event_id}: ${e.message}`); if (isCpu(e)) out.cpu = (out.cpu || 0) + 1; }
     }));
     await kick(more);
     const over = matches.filter((m) => m.status === 'off' || (m.state.ftAt && now - m.state.ftAt >= 600));
@@ -106,6 +106,7 @@ export async function runLeague(rawEnv, league, now, calls) {
   return out;
 }
 
+export const isCpu = (e) => /CPU/i.test(e?.message || '');
 const isEspn = (e) => { const yes = e.message.startsWith('ESPN'); if (yes) console.log('no data:', e.message); return yes; };
 
 export async function runSummary(rawEnv, eventId, now) {

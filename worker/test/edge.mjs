@@ -164,7 +164,7 @@ await test('team codes: the map holds 96 teams, 3 characters, unique in their le
   assert.deepEqual(Object.values(map).map((l) => Object.keys(l).length), [20, 20, 20, 18, 18]);
   for (const l of Object.values(map)) { const c = Object.values(l).map((x) => x.code); assert.equal(new Set(c).size, c.length); assert.ok(c.every((x) => /^[A-Z][A-Z0-9]{2}$/.test(x))); }
   const code = (league, home_id, o = {}) => tableCode({ league, home_id, home_code: 'ZZZ', home: 'X', away: 'Other', ...o }, 'home');
-  assert.deepEqual([code('eng.1', '382'), code('esp.1', '99'), code('ger.1', '131'), code('fra.1', '176')], ['MCI', 'MAL', 'B04', 'OMA']);
+  assert.deepEqual([code('eng.1', '382'), code('esp.1', '99'), code('ger.1', '131'), code('fra.1', '176')], ['MCI', 'MLG', 'B04', 'MAR']);
   // A new team: ESPN's code if it fits the name, else the first letters, never a code that is taken.
   assert.equal(newCode('SOU', 'Southampton', new Set()), 'SOU'); assert.equal(newCode('MCF', 'Málaga', new Set()), 'MAL');
   assert.equal(newCode('MCF', 'Málaga', new Set(['MAL'])), 'MAA'); assert.equal(newCode('SOUT', 'Southampton', new Set(['SOU'])), 'SOT'); assert.equal(newCode(null, '1. FC Ö', new Set()), 'FCO');
