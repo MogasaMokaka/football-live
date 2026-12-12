@@ -1,5 +1,6 @@
 // Pure match logic: no network, no database. Takes a match and fresh ESPN data, changes the match, returns message operations.
 import * as F from './format.js';
+import { isBig } from './table.js';
 
 const FALLBACK = 110;    // seconds half-time and full-time wait for ESPN's details before they are posted without them
 const QUIET_AFTER = 900; // seconds of match time: older events are remembered but not posted (late start, outage)
@@ -38,7 +39,55 @@ function ruleOut(m, S, g, why, now) {
   const before = F.goal(m, g);
   g.off = 1; g.why = why; g.offAt = now; g.o = tally(S);
   if (g.q) return [];
-  return [op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal')];
+  // Live messages that already showed the score with this goal get a corrected header.
+  const wrong = (S.km || []).filter((k) => k.g.includes(g.n)).map((k) => {
+    const left = S.goals.filter((x) => !x.off && k.g.includes(x.n));
+    k.e = (k.e || 0) + 1;
+    return op('moments_edit', 'edit', `${k.k}:e${k.e}`, F.momentsHeader(m, ['home', 'away'].map((t) => left.filter((x) => x.t === t).length)), { target: k.k, topic: 'live', at: F.order(g) });
+  });
+  return [...wrong, op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal')];
+}
+
+// Big moments go to the General topic, at most one per match and type. Each is drawn again whenever the goal or card
+// behind it changes, so a new scorer name or a VAR decision becomes an edit.
+const IMPORTANCE = { late: 0, hat: 0, comeback: 0, equaliser: 1, red: 2 }; // lower goes first and may use more of the hourly limit
+function bigMoments(m, S) {
+  const ops = [], kept = (S.big ??= {});
+  const key = (type) => `${m.event_id}:big:${type}`, o = (prio) => ({ league: 'general', topic: 'general', prio, at: 2e6 });
+  const source = (b) => (b.n ? S.goals.find((g) => g.n === b.n) : b.r ? S.reds.find((r) => r.k === b.r) : { t: b.t, down: b.down });
+  const add = (kind, x, prio = IMPORTANCE[kind]) => {
+    // After a ruled-out goal, one real one of the same type may still follow.
+    const type = kept[kind] && source(kept[kind]).off ? `${kind}2` : kind;
+    if (kept[type] || x.q || x.off) return;
+    const text = F.big(m, S, kind, x);
+    kept[type] = { n: x.n ?? null, r: x.k ?? null, t: x.t, down: x.down, h: hash(text) };
+    ops.push(op('big', 'post', key(type), text, o(prio)));
+  };
+  for (const g of [...S.goals].sort(byMinute)) {
+    const [my, their] = g.t === 'home' ? g.s : [g.s[1], g.s[0]];
+    if (F.order(g) >= 8000 && my === their) add('equaliser', g);
+    if (F.order(g) >= 8000 && my === their + 1) add('late', g);
+    if (g.id && !g.og && !g.off && S.goals.filter((x) => x.id === g.id && !x.og && !x.off && byMinute(x, g) <= 0).length === 3) add('hat', g);
+  }
+  if (isBig(...(S.rk || []))) for (const r of S.reds) add('red', r);
+  if (m.status === 'ft' && S.ftText) {
+    const score = { home: m.home_score, away: m.away_score }, other = { home: 'away', away: 'home' };
+    for (const [i, t] of ['home', 'away'].entries()) {
+      const diff = score[t] - score[other[t]];
+      if (S.rk?.[i] === 1 && diff <= 0) add('leader', { t }, diff < 0 ? 1 : 2);
+      const now = { home: 0, away: 0 };
+      let down = null;
+      for (const g of S.goals.filter((x) => !x.off).sort(byMinute)) { now[g.t]++; if (now[other[t]] - now[t] >= 2) down = [now.home, now.away]; }
+      if (down && diff >= 0) add('comeback', { t, down });
+    }
+  }
+  for (const [type, b] of Object.entries(kept)) {
+    const text = F.big(m, S, type.replace('2', ''), source(b)), h = hash(text);
+    if (h === b.h) continue;
+    b.h = h; b.e = (b.e || 0) + 1;
+    ops.push(op('big_edit', 'edit', `${key(type)}:e${b.e}`, text, { target: key(type), ...o(1) }));
+  }
+  return ops;
 }
 
 const PHASES = { pre: 0, live: 1, ht: 1, ft: 3 };
@@ -155,6 +204,7 @@ export function applyBoard(m, ev, now) {
   if (PHASES[phase] >= PHASES[m.status]) m.status = phase;
   if (m.status === 'ft' && now - S.ftAt > 60) ops.push(...refreshFullTime(m, S));
   else if (m.status === 'ht') ops.push(...refreshHalfTime(m, S));
+  ops.push(...bigMoments(m, S));
   return ops.sort((a, b) => a.at - b.at);
 }
 
@@ -307,7 +357,9 @@ export function applySummary(m, s, now) {
     if (picked.length) {
       picked = picked.sort((a, b) => b.w - a.w || b.at - a.at).slice(0, 5).sort((a, b) => a.at - b.at || a.i - b.i);
       S.kmAt = now;
-      ops.push(op('moments', 'post', `${m.event_id}:km:${picked.at(-1).id}`, F.moments(m, picked, tally(S)), { topic: 'live' }));
+      const key = `${m.event_id}:km:${picked.at(-1).id}`;
+      S.km = [...(S.km || []).slice(-5), { k: key, g: S.goals.filter((g) => !g.off).map((g) => g.n) }];
+      ops.push(op('moments', 'post', key, F.moments(m, picked, tally(S)), { topic: 'live' }));
     }
   }
 
@@ -327,6 +379,7 @@ export function applySummary(m, s, now) {
   } else if (S.hot && !incomplete && !S.goals.some((g) => g.miss) && (m.status !== 'ht' || S.htDone)) {
     S.hot = 0; S.due = now + 170;
   }
+  ops.push(...bigMoments(m, S));
   return { ops, result };
 }
 

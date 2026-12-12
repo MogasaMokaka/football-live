@@ -112,5 +112,13 @@ export function readSummary(text, withRosters) {
   return parseSummary(JSON.parse(text));
 }
 
+// The fixture list, plus the next day with matches from the season calendar (null: none left, undefined: no calendar).
+export async function fetchFixtures(league, day) {
+  const json = JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`));
+  const days = json.leagues?.[0]?.calendar;
+  const known = Array.isArray(days) && days.length > 0 && typeof days[0] === 'string';
+  return { list: parseBoard(json), next: known ? days.map((d) => d.slice(0, 10).replace(/-/g, '')).sort().find((d) => d >= day) ?? null : undefined };
+}
+export const fetchTable = async (league) => JSON.parse(await getText(`https://site.api.espn.com/apis/v2/sports/soccer/${league}/standings`));
 export const fetchBoard = async (league, day) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`)));
 export const fetchSummary = async (league, id, withRosters) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`), withRosters);

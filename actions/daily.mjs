@@ -1,0 +1,171 @@
+// Runs every 15 minutes on GitHub Actions. Posts whatever is due and not posted yet, so a late run simply catches up.
+// Dry run (DRY_RUN is anything but "false"): the General bot sends the posts privately to the owner instead.
+// Try by hand: node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 [--print]
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { espnDay, parseBoard } from '../worker/src/espn.js';
+import { parseTable } from '../worker/src/table.js';
+import { call } from '../worker/src/telegram.js';
+import { bigGame, dayResults, finished, fixtures, nightResults, overview, roundUp } from './posts.mjs';
+
+const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
+const env = process.env, dry = env.DRY_RUN !== 'false';
+const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? null : process.argv[i + 1]; };
+const only = arg('--preview')?.split(','), print = process.argv.includes('--print');
+const now = arg('--at') ? Math.floor(Date.parse(arg('--at')) / 1000) : Math.floor(Date.now() / 1000);
+const FIRST_DAY = env.START_DAY || '00000000'; // nothing from before this match day is ever posted
+
+// --- time. A match day is ESPN's (US Eastern) day; it changes at 07:00 or 08:00 in Dar es Salaam.
+const dar = new Date((now + 3 * 3600) * 1000), hour = dar.getUTCHours() + dar.getUTCMinutes() / 60;
+const today = espnDay(now), yesterday = espnDay(now - 86400);
+
+// --- data
+const API = 'https://site.api.espn.com/apis';
+const memo = new Map();
+const json = (url) => memo.get(url) ?? memo.set(url, (async () => {
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(API + url, { signal: AbortSignal.timeout(30000) });
+      if (r.ok) return await r.json();
+      throw new Error(`ESPN HTTP ${r.status}`);
+    } catch (e) { if (i === 2) throw new Error(`${e.message} (${url.split('?')[0]})`); await new Promise((ok) => setTimeout(ok, 3000)); }
+  }
+})()).get(url);
+const games = async (league, day) => {
+  const raw = await json(`/site/v2/sports/soccer/${league}/scoreboard?dates=${day}`);
+  const forms = new Map(raw.events.map((e) => [e.id, Object.fromEntries(e.competitions[0].competitors.map((c) => [c.homeAway, c.form]))]));
+  return parseBoard(raw).map((g) => ({ ...g, league, homeShort: g.homeShort || g.home, awayShort: g.awayShort || g.away, homeForm: forms.get(g.id).home, awayForm: forms.get(g.id).away }));
+};
+const all = async (day) => (await Promise.all(LEAGUES.map((l) => games(l, day)))).flat().sort((a, b) => a.kickoff - b.kickoff || (a.id > b.id ? 1 : -1));
+const table = async (league) => parseTable(await json(`/v2/sports/soccer/${league}/standings`));
+const tables = async (list) => Object.fromEntries(await Promise.all([...new Set(list.map((g) => g.league))].map(async (l) => [l, await table(l)])));
+async function lastMeeting(g) {
+  const s = (await json(`/site/v2/sports/soccer/${g.league}/summary?event=${g.id}`)).seasonseries?.find((x) => x.type === 'head-to-head');
+  const e = (s?.events || []).filter((x) => x.statusType?.completed && x.id !== g.id && !/friendl/i.test(x.competitionName || '')).sort((a, b) => Date.parse(b.date) - Date.parse(a.date))[0];
+  if (!e) return null;
+  const side = (w) => { const c = e.competitors.find((x) => x.homeAway === w); return { id: c.team.id, score: c.score }; };
+  return { date: e.date, home: side('home'), away: side('away') };
+}
+
+// --- database, through wrangler
+const worker = path.join(import.meta.dirname, '..', 'worker');
+function sql(q) {
+  const r = spawnSync(process.execPath, [path.join(worker, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'd1', 'execute', 'football_live', '--remote', '--yes', '--json', '--command', q], { cwd: worker, encoding: 'utf8', maxBuffer: 1e8 });
+  try { return JSON.parse(r.stdout).map((x) => { if (!x.success) throw 0; return x.results; }); } catch { throw new Error('database: ' + (r.stderr || r.stdout || 'no answer').replace(/[0-9a-f]{32}/g, '***').slice(-300)); }
+}
+
+// --- what can be due now
+async function ftTimes(list) {
+  if (!list.length) return {};
+  const [rows] = sql(`SELECT event_id, json_extract(state, '$.ftAt') AS t FROM matches WHERE event_id IN (${list.map((g) => `'${g.id}'`).join(',')})`);
+  return Object.fromEntries(rows.map((r) => [r.event_id, r.t]));
+}
+// All finished, and the last one at least 15 minutes ago. Without a known full-time, 2 hours 15 after kick-off counts.
+async function settled(list) {
+  if (!list.length || !list.every(finished)) return false;
+  const ft = await ftTimes(list);
+  return Math.max(...list.map((g) => (ft[g.id] || g.kickoff + 8100) + 900)) <= now;
+}
+const anyPlayed = (list) => list.some((g) => g.state !== 'pre' && !/POSTPONED|CANCEL/.test(g.name));
+const started = (list) => list.every((g) => g.kickoff <= now);
+
+const posts = [];
+const add = (type, key, bot, topic, make) => { if (!only || only.includes(type)) posts.push({ type, key, bot, topic, make }); };
+for (const l of LEAGUES) add('A1', `A1:${l}:${today}`, l, `topic:${l}:main`, async () => {
+  if (hour < 8) return null;
+  const list = (await games(l, today)).filter((g) => !finished(g));
+  if (!list.length || started(list)) return null;
+  const last = Object.fromEntries(await Promise.all(list.map(async (g) => [g.id, await lastMeeting(g).catch(() => null)])));
+  return fixtures(l, today, list, last);
+});
+add('A2', `A2:${today}`, 'general', null, async () => {
+  if (hour < 8) return null;
+  const list = (await all(today)).filter((g) => !finished(g));
+  return !list.length || started(list) ? null : overview(today, list, await tables(list));
+});
+for (const day of hour < 14 ? [yesterday, today] : [today]) {
+  for (const l of LEAGUES) add('A3', `A3:${l}:${day}`, l, `topic:${l}:main`, async () => {
+    const list = await games(l, day);
+    return anyPlayed(list) && await settled(list) ? nightResults(l, day, list, await table(l)) : null;
+  });
+  // 00:30 belongs to the match day before, which lasts until 07:00 or 08:00.
+  const late = day === yesterday || hour >= 0.5 && hour < 8;
+  add('A4', `A4:${day}`, 'general', null, async () => {
+    const list = await all(day);
+    return anyPlayed(list) && (late || await settled(list)) ? { html: dayResults(day, list), open: !list.every(finished) } : null;
+  });
+}
+if (dar.getUTCDay() === 1 && hour >= 9 || only?.includes('A5')) add('A5', `A5:${today}`, 'general', null, async () => {
+  const weekend = [3, 2, 1].map((d) => espnDay(now - d * 86400)), out = [];
+  for (const l of LEAGUES) {
+    const list = (await Promise.all(weekend.map((d) => games(l, d)))).flat();
+    if (!anyPlayed(list)) continue;
+    const t = await table(l), stats = (await json(`/site/v2/sports/soccer/${l}/statistics`)).stats || [];
+    const best = (name) => { const x = stats.find((s) => s.name === name)?.leaders || [], top = x[0]?.value; return top ? { value: top, names: x.filter((p) => p.value === top).map((p) => p.athlete.displayName) } : null; };
+    // The next round: the first match day after today and the three days that follow it.
+    const days = ((await json(`/site/v2/sports/soccer/${l}/scoreboard?dates=${today}`)).leagues[0].calendar || []).filter((d) => typeof d === 'string').map((d) => d.slice(0, 10).replace(/-/g, '')).sort().filter((d) => d > today);
+    const round = days.filter((d) => (Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`) - Date.parse(`${days[0].slice(0, 4)}-${days[0].slice(4, 6)}-${days[0].slice(6)}`)) <= 3 * 86400e3);
+    const big = bigGame((await Promise.all(round.map((d) => games(l, d)))).flat(), { [l]: t });
+    out.push({ league: l, table: t, scorers: best('goalsLeaders'), assists: best('assistsLeaders'), next: big ? [big] : [] });
+  }
+  return out.length ? roundUp(out) : null;
+});
+
+// --- run
+let failed = 0;
+const problem = (p, e) => { failed++; console.error(`${p.key}: ${e.message}`); };
+const bodyOf = (html) => ({ rich_message: { html } });
+const prefix = only || dry ? 'preview:' : '';
+const wanted = posts.filter((p) => p.key.slice(-8) >= FIRST_DAY || only);
+let known = { done: new Set(), open: new Map(), paused: false, topics: {} };
+if (!only) {
+  const [rows, set] = sql(`SELECT post_key, message_id FROM daily_posts WHERE post_key IN (${wanted.flatMap((p) => [p.key, `${p.key}:open`]).map((k) => `'${prefix}${k}'`).join(',')}); SELECT key, value FROM settings WHERE key='paused' OR key LIKE 'topic:%:main'`);
+  known = { done: new Set(rows.map((r) => r.post_key)), open: new Map(rows.map((r) => [r.post_key, r.message_id])), paused: set.some((s) => s.key === 'paused' && s.value === '1'), topics: Object.fromEntries(set.map((s) => [s.key, Number(s.value)])) };
+}
+if (known.paused) { console.log('paused: nothing is posted, the next run after /resume catches up'); process.exit(0); }
+
+const toOwner = !!prefix;
+async function send(p, html, label) {
+  const body = { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, ...bodyOf(html) };
+  if (!toOwner && p.topic) { body.message_thread_id = known.topics[p.topic]; if (!body.message_thread_id) throw new Error('topic ID missing'); }
+  for (let i = 0; ; i++) {
+    const r = await call(env, toOwner ? 'general' : p.bot, 'sendRichMessage', body);
+    if (r.retry && r.wait <= 60 && i < 2) { await new Promise((ok) => setTimeout(ok, (r.wait || 5) * 1000)); continue; }
+    if (r.ok) console.log(`${label}: sent${toOwner ? ' privately' : ''}`);
+    return r;
+  }
+}
+
+for (const p of wanted) {
+  const key = prefix + p.key;
+  try {
+    if (known.done.has(key)) {
+      // Day results posted at 00:30 while a match was still on: corrected once, when everything is over.
+      if (p.type !== 'A4' || !known.done.has(`${key}:open`)) continue;
+      const made = await p.make();
+      if (!made || made.open) continue;
+      const r = await call(env, 'general', 'editMessageText', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: known.open.get(key), ...bodyOf(made.html) });
+      if (!r.ok) throw new Error(r.error);
+      sql(`DELETE FROM daily_posts WHERE post_key='${key}:open'`);
+      console.log(`${key}: completed`);
+      continue;
+    }
+    const made = await p.make();
+    if (!made) continue;
+    const html = made.html || made;
+    if (print) { console.log(`\n=== ${p.key}\n${html}`); continue; }
+    if (only) { const r = await send(p, html, p.key); if (!r.ok) throw new Error(r.error); continue; }
+    // Claimed before sending: whatever happens next, this post can never appear twice.
+    const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
+    if (!won.length) continue;
+    const r = await send(p, html, key);
+    if (r.ok) sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
+    else {
+      // A clear refusal was certainly not posted, so the next run may try again. No answer at all: never repeated.
+      if (!r.unknown) sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);
+      throw new Error(r.error + (r.unknown ? ' (it may have arrived, so it is not sent again)' : ''));
+    }
+  } catch (e) { problem(p, e); }
+}
+console.log(`checked ${wanted.length} posts, ${failed} failed, ${dry ? 'dry run' : 'live'}`);
+process.exitCode = failed ? 1 : 0;

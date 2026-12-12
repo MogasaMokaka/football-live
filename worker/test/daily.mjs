@@ -1,0 +1,31 @@
+// Texts of the daily posts and the failure alert rule. Usage: node test/daily.mjs
+import assert from 'node:assert/strict';
+import { shouldAlert } from '../../actions/alert.mjs';
+import { bigGame, dayResults, fixtures, nightResults, overview, roundUp } from '../../actions/posts.mjs';
+const goal = (d, id, name, t = 'home', o = {}) => ({ goal: true, d, id, name, t, og: 0, pen: 0, ...o });
+let n = 0;
+const g = (homeShort, awayShort, homeScore, awayScore, o = {}) => ({ id: String(++n), league: 'eng.1', homeId: homeShort, awayId: awayShort, homeShort, awayShort, homeScore, awayScore, name: 'STATUS_FULL_TIME', state: 'post', kickoff: 1797087600, details: [], display: "90'", homeForm: 'WDLLL', awayForm: '', venue: 'A & B', ...o });
+const row = (id, rank, pts = 50 - rank) => ({ id, name: id, code: id.slice(0, 3).toUpperCase(), rank, p: 10, w: 1, d: 1, l: 1, gd: 0, pts });
+const table = ['Aaa', 'Bbb', 'Ccc', 'Ddd', 'Eee', 'Fff', 'Ggg', 'Hhh', 'Iii', 'Jjj'].map((x, i) => row(x, i + 1));
+const pre = { state: 'pre', name: 'STATUS_SCHEDULED' };
+const ok = (t) => { assert.ok(!/undefined|NaN|null|&(?!amp;|lt;|gt;)/.test(t), t); return t; };
+
+const today = [g('Ggg', 'Aaa', 0, 0, pre), g('Bbb', 'Ccc', 0, 0, pre), g('Hhh', 'Iii', 0, 0, { ...pre, league: 'esp.1' }), g('Aaa', 'Bbb', 0, 0, { state: 'post', name: 'STATUS_POSTPONED' })];
+assert.equal(bigGame(today, { 'eng.1': table }).g.homeShort, 'Bbb'); // 2nd v 3rd beats 7th v 1st
+assert.equal(bigGame([today[2]], { 'esp.1': table }), null);
+assert.equal(bigGame(today, { 'eng.1': table.map((r) => ({ ...r, p: 1 })) }), null);
+assert.match(ok(overview('20261212', today, { 'eng.1': table })), /Saturday 12 December · 3 games today.*Premier League<\/b>: 2 games, first at 18:00.*La Liga<\/b>: 1 game, at 18:00.*Bbb \(2nd\) vs Ccc \(3rd\)/);
+const last = { [today[0].id]: { date: '2026-04-18T11:30:00Z', home: { id: 'Aaa', score: '0' }, away: { id: 'Ggg', score: '2' } } };
+assert.match(ok(fixtures('eng.1', '20261212', today.slice(0, 1), last)), /Ggg 🔴🔴🔴⚪🟢<br>Aaa no results yet<br>Last meeting: Aaa 0–2 Ggg, 18 Apr 2026/);
+assert.ok(!fixtures('eng.1', '20261212', today.slice(0, 2), {}).includes('<details>')); assert.ok(fixtures('eng.1', '20261212', [today[0], today[0], today[0], today[0]], {}).includes('<details>'));
+
+const day = [g('Aaa', 'Bbb', 4, 0, { details: [goal("1'", 'p1', 'A & B'), goal("2'", 'p1', 'A & B'), goal("3'", 'p1', 'A & B'), goal("4'", 'x', 'Own', 'home', { og: 1 })] }), g('Ccc', 'Ddd', 5, 1), g('Eee', 'Fff', 0, 0, { league: 'ita.1', name: 'STATUS_POSTPONED' })];
+assert.match(ok(dayResults('20261212', day)), /Sat 12 Dec · 2 games, 10 goals.*Eee v Fff: not played.*Biggest win:<\/b> Ccc <b>5–1<\/b> Ddd.*Top scorer of the day:<\/b> A &amp; B \(Aaa\), 3 goals/);
+assert.ok(!/Biggest|Top scorer/.test(dayResults('20261212', [g('Aaa', 'Bbb', 1, 0, { details: [goal("1'", 'p', 'P')] })])));
+assert.match(dayResults('20261212', [g('Aaa', 'Bbb', 1, 0, { state: 'in', name: 'STATUS_SECOND_HALF', display: "67'" })]), /still playing, 67'/);
+assert.match(ok(nightResults('eng.1', '20261212', day.slice(0, 2), table)), /Aaa <b>4–0<\/b> Bbb.*4' Own \(own goal\) \(Aaa\).*Full table/);
+assert.match(ok(roundUp([{ league: 'eng.1', table, scorers: { value: 9, names: ['X'] }, assists: null, next: [bigGame(today, { 'eng.1': table })] }])), /Aaa, 49 points \(1 ahead of Bbb\).*Most goals: X, 9.*Next big games/);
+
+const at = (...m) => m.map((x) => x * 60);
+assert.ok(shouldAlert([], 0)); assert.ok(!shouldAlert(at(0), 900)); assert.ok(!shouldAlert(at(0, 15, 30), 45 * 60)); assert.ok(shouldAlert(at(0, 15, 30, 45), 60 * 60)); assert.ok(!shouldAlert(at(0, 15, 30, 45, 60), 75 * 60));
+console.log('ok   daily posts and failure alert');

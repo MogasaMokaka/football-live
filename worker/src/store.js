@@ -7,14 +7,15 @@ export const snapshot = (m) => JSON.stringify([m.status, m.kickoff_utc, m.home_s
 
 // Counts the D1 rows each run uses, because a Worker cannot read its own D1 usage.
 export function meter(env) {
-  const usage = { r: 0, w: 0 };
+  const usage = { r: 0, w: 0, general: 0 }; // general: messages queued for the General bot
   const add = (x) => { usage.r += x.meta?.rows_read || 0; usage.w += x.meta?.rows_written || 0; return x; };
   const wrap = (s) => ({ raw: s, bind: (...a) => wrap(s.bind(...a)), all: async () => add(await s.all()), run: async () => add(await s.run()), first: async () => add(await s.all()).results[0] ?? null });
   return { ...env, usage, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: async (l) => (await env.DB.batch(l.map((x) => x.raw))).map(add) } };
 }
 
 // Lower number = sent first.
-export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5 };
+export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5,
+  moments_edit: 4, big_edit: 1, board: 3, board_edit: 4, table: 4, table_edit: 4, pin: 4 };
 const MIRRORED = new Set(['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']);
 // Big events go to both topics. Each copy has its own key and message ID, so edits and replies reach both.
 export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind)
@@ -22,16 +23,26 @@ export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind)
 
 export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND value='1')";
 
+// Claims one event key and puts its message in the queue (or marks it skipped while paused).
+const queueOne = (env, league, eventId, o, now, prio = o.prio) => env.DB.prepare(
+  `INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at, prio, target)
+   VALUES (?,?,?,?,?, ${isDry(env) ? "'dry'" : `CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END`}, ?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key`,
+).bind(o.key, eventId, league, o.kind, o.topic, isDry(env) ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, prio ?? PRIO[o.kind] ?? 9, o.target || null);
+// Messages that belong to no single match: the scores board and the pinned tables.
+export async function enqueue(env, league, ops, now, extra = []) {
+  const res = await env.DB.batch([...extra, ...ops.map((o) => queueOne(env, league, null, o, now))]);
+  const won = ops.filter((_, i) => res[extra.length + i].results.length);
+  if (isDry(env) && won.length) await logDry(env, league, won, now);
+  return won.length;
+}
+
 // Claims every event key and saves the match in one transaction. Returns how many messages are now waiting.
 export async function commit(env, m, before, baseOps, now) {
   const ops = withMirrors(baseOps), dry = isDry(env);
   // Key moments waiting when a half ends move up to the same priority, so they go out just before HT or FT.
   const ends = ops.some((o) => o.kind === 'halftime' || o.kind === 'fulltime');
-  const prio = (o) => (ends && o.kind === 'moments' ? PRIO.halftime : PRIO[o.kind] ?? 9);
-  const stmts = ops.map((o) => env.DB.prepare(
-    `INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at, prio, target)
-     VALUES (?,?,?,?,?, ${dry ? "'dry'" : `CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END`}, ?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key`,
-  ).bind(o.key, m.event_id, m.league, o.kind, o.topic, dry ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, prio(o), o.target || null));
+  const prio = (o) => (ends && o.kind === 'moments' ? PRIO.halftime : o.prio);
+  const stmts = ops.map((o) => queueOne(env, o.league || m.league, m.event_id, o, now, prio(o)));
   if (snapshot(m) !== before) {
     stmts.push(env.DB.prepare('UPDATE matches SET status=?, kickoff_utc=?, home_score=?, away_score=?, clock=?, state=?, updated_at=? WHERE event_id=?')
       .bind(m.status, m.kickoff_utc, m.home_score, m.away_score, m.clock, JSON.stringify(m.state), now, m.event_id));
@@ -41,7 +52,10 @@ export async function commit(env, m, before, baseOps, now) {
   const res = await env.DB.batch(stmts);
   const won = ops.filter((_, i) => res[i].results.length);
   if (dry && won.length) await logDry(env, m.league, won, now);
-  return dry ? 0 : won.length;
+  if (dry) return 0;
+  const general = won.filter((o) => o.league).length;
+  if (env.usage) env.usage.general += general;
+  return won.length - general;
 }
 
 export async function threads(env, league) {

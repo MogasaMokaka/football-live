@@ -20,7 +20,7 @@ export function fakeD1(onCall = () => {}) {
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     exec() { const s = db.prepare(sql); return /^\s*SELECT|RETURNING/i.test(sql) ? { results: s.all(...args) } : (s.run(...args), { results: [] }); },
-    async all() { onCall(); return this.exec(); }, async run() { onCall(); return this.exec(); },
+    async all() { onCall(); return this.exec(); }, async run() { onCall(); return this.exec(); }, async first() { onCall(); return this.exec().results[0] ?? null; },
   });
   return { raw: db, prepare: (s) => stmt(s), async batch(list) { onCall(); db.exec('BEGIN'); try { const r = list.map((s) => s.exec()); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
 }
@@ -33,6 +33,7 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
     if (body.chat_id === 'OWNER') { t.owner.push(body.text); return { ok: true, result: { message_id: 1 } }; }
     const bad = refuse(method, body, t) || (t.calls.filter((c) => c.bot === bot && now - c.now < 60).length >= 20 ? { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 30 } } : null);
     if (bad) { t.refused++; return bad; }
+    if (method === 'pinChatMessage') { t.calls.push({ bot, now, method, ...body }); return t.shown.has(body.message_id) ? { ok: true, result: true } : { ok: false, error_code: 400, description: 'Bad Request: message to pin not found' }; }
     const text = body.text ?? body.rich_message.html;
     t.calls.push({ bot, now, method, text, ...body });
     if (method === 'editMessageText') {
@@ -85,7 +86,7 @@ export function simulate(league, id, { mutate } = {}) {
   return { full, marks, setNow: (x) => { now = x; }, board, summary };
 }
 
-export async function replay(league, id, { live = false, mutate, refuse, onMinute, report } = {}) {
+export async function replay(league, id, { live = false, mutate, refuse, onMinute, report, table } = {}) {
   const { full, marks, setNow, board, summary } = simulate(league, id, { mutate });
   const counts = { board: 0, summary: 0, maxSubrequests: 0 };
   let sub = 0, t2 = 0;
@@ -100,7 +101,8 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
     if (url.startsWith('https://api.telegram.org/') && live) return json(telegram.handle(url, JSON.parse(init.body)));
     throw new Error('blocked fetch');
   };
-  const env = { DB: fakeD1(() => sub++), DRY_RUN: live ? 'false' : 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };
+  const env = { DB: fakeD1(() => sub++), DRY_RUN: live ? 'false' : 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER', TG_TOKEN_GENERAL: 'general', TG_TOKEN_EPL: 'league', TG_TOKEN_LALIGA: 'league', TG_TOKEN_SERIEA: 'league', TG_TOKEN_BUNDESLIGA: 'league', TG_TOKEN_LIGUE1: 'league' };
+  if (table) env.DB.raw.prepare('INSERT INTO tables VALUES (?,?,0)').run(league, JSON.stringify(table(full)));
   if (report) env.DB.raw.prepare("INSERT INTO settings VALUES ('report:first', ?)").run(id);
   const log = console.log, err = console.error; const errors = [];
   console.log = () => {}; console.error = (x) => errors.push(x);
@@ -195,7 +197,7 @@ if (a === 'all') {
     }
     for (const [k, m] of got) if (/:off/.test(k) && m.reply !== v.posted.find((p) => p.event_key === k.replace(':off', ''))?.telegram_message_id) issues.push(`${k} does not answer its goal`);
     const lines = (list) => list.filter((x) => x.includes('🎙')).flatMap((x) => x.split('\n').slice(1)).sort().join('\n');
-    const inLive = [...v.telegram.shown.values()].filter((x) => x.thread !== got.get(`${id}:lineup`)?.thread);
+    const inLive = [...v.telegram.shown.values()].filter((x) => x.thread && x.thread !== got.get(`${id}:lineup`)?.thread);
     issues.push(...orderProblems(inLive), ...orderProblems(r.log.filter((x) => x.thread.startsWith('live') && x.action === 'post')));
     const teams = r.match, shownAll = [...v.telegram.shown.values()].map((x) => x.text).join('\n');
     for (const t of ['home', 'away']) if (teams[t] !== teams[`${t}_short`] && !teams[`${t}_short`].includes(teams[t]) && shownAll.replaceAll(teams.venue, '').includes(teams[t])) issues.push(`full name ${teams[t]} shown`);

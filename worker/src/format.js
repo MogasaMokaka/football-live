@@ -2,7 +2,7 @@
 // A match shows ESPN's short team names; the full names stay in m.home and m.away.
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const DAR = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', hour: '2-digit', minute: '2-digit' });
 export const teamName = (m, t) => m[`${t}_short`] || m[t];
 // The same match with short codes as names, for messages that get too long.
@@ -46,10 +46,8 @@ export function compactStats(stats) {
     row('Fouls', 'foulsCommitted'), row('Offsides', 'offsides'), row('Saves', 'saves'), row('Yellow cards', 'yellowCards'), row('Red cards', 'redCards')].filter(Boolean);
 }
 // Table headers are 3-letter codes, so both columns have the same width on a phone.
-export function tableCode(m, t) {
-  const code = m[`${t}_code`] || '';
-  return /^\p{L}{3}$/u.test(code) ? code.toUpperCase() : teamName(m, t).replace(/[^\p{L}]/gu, '').slice(0, 3).toUpperCase();
-}
+export const codeOf = (code, name) => (/^\p{L}{3}$/u.test(code || '') ? code : name.replace(/[^\p{L}]/gu, '').slice(0, 3)).toUpperCase();
+export const tableCode = (m, t) => codeOf(m[`${t}_code`], teamName(m, t));
 const table = (m, list) => `<table bordered compact><tr><th align="center">${esc(tableCode(m, 'home'))}</th><th></th><th align="center">${esc(tableCode(m, 'away'))}</th></tr>${list.map(([l, x, y]) => `<tr><td align="center">${x}</td><td align="center">${l}</td><td align="center">${y}</td></tr>`).join('')}</table>`;
 const goalLine = (m, g) => [order(g), `<li>⚽ ${esc(g.d)} <b>${esc(teamName(m, g.t))}</b>: ${esc(scorer(g))}</li>`];
 const redLine = (m, r) => [order(r), `<li>🟥 ${esc(r.d)} <b>${esc(teamName(m, r.t))}</b>: ${esc(r.name || 'Unknown')}</li>`];
@@ -79,11 +77,44 @@ export function lineups(m, rosters) {
   return `<h3>📋 Line-ups: ${esc(teamName(m, 'home'))} v ${esc(teamName(m, 'away'))}</h3><p>${LEAGUE_NAMES[m.league]} | Kick-off ${DAR.format(new Date(m.kickoff_utc * 1000))} EAT</p>${block('home')}${block('away')}`;
 }
 export const notice = (m, what) => `⚠️ ${esc(teamName(m, 'home'))} v ${esc(teamName(m, 'away'))} | ${what}`;
+export const momentsHeader = (m, score) => `<b>🎙 ${title(m, ...score)}</b>`;
 // One bold header per message, then one line per moment. Each moment's text is a function of the match, so it can use short codes.
 export function moments(m, list, score) {
-  const make = (x) => [`<b>🎙 ${title(x, ...score)}</b>`, ...list.map((k) => `${k.d} ${esc(k.text(x))}`)].join('\n');
+  const make = (x) => [momentsHeader(x, score), ...list.map((k) => `${k.d} ${esc(k.text(x))}`)].join('\n');
   const full = make(m);
   return full.length > MAX_PLAIN ? make(coded(m)) : full;
 }
 // Joins two waiting messages of one match under the newer header.
 export const joinMoments = (a, b) => b.replace('\n', a.slice(a.indexOf('\n')).replace(/\$/g, '$$$$') + '\n');
+export const newHeader = (text, header) => [header, ...text.split('\n').slice(1)].join('\n');
+
+// Big moments for the General topic. x is the goal or red card behind it, S the engine's memory of the match.
+export function big(m, S, type, x) {
+  const name = (t) => esc(teamName(m, t)), league = LEAGUE_NAMES[m.league];
+  if (type === 'leader' || type === 'comeback') {
+    const score = [m.home_score, m.away_score], diff = x.t === 'home' ? score[0] - score[1] : score[1] - score[0];
+    const what = type === 'leader' ? (diff < 0 ? `Leaders ${name(x.t)} lose!` : `Leaders ${name(x.t)} are held!`)
+      : `Comeback! ${name(x.t)} ${diff > 0 ? 'win' : 'draw'} from ${x.down[0]}–${x.down[1]} down`;
+    return `<b>🔥 ${what}</b>\nFull-time: ${title(m)}\n${league}`;
+  }
+  const s = x.s, bold = s.map((n, i) => (x.t === ['home', 'away'][i] && type !== 'red' ? `<b>${n}</b>` : n));
+  const head = { late: `Late goal! ${name(x.t)} go ahead`, equaliser: `Late equaliser for ${name(x.t)}!`, hat: `Hat-trick! ${esc(x.name || '')}`, red: `Red card in a big game! ${name(x.t)} down to ten` }[type];
+  const text = `<b>🔥 ${head}</b>\n${title(m, ...bold)}\n${x.d} ${type === 'red' ? `🟥 ${esc(x.name || 'Player to be confirmed')}` : `⚽ ${esc(scorer({ ...x, as: null }))}`} | ${league}`;
+  return x.off ? `<s>${text}</s>\n❌ ${type === 'red' ? 'Red card cancelled' : x.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
+}
+
+// The live scores board. games: rows of matches, clocks: current minute by match ID.
+const DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', weekday: 'short', day: 'numeric', month: 'short' });
+export const kickoffDay = (sec) => DAY.format(new Date(sec * 1000)).replace(',', '');
+export const hhmm = (sec) => DAR.format(new Date(sec * 1000));
+export function board(games, clocks, now) {
+  const over = games.every((g) => ['ft', 'done', 'off'].includes(g.status));
+  const line = (g) => {
+    if (g.status === 'pre') return `${hhmm(g.kickoff_utc)} ${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}`;
+    if (g.status === 'off') return `${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))} · not played`;
+    const state = g.status === 'ht' ? ' · HT' : g.status === 'live' ? ` · ${clocks[g.event_id] || g.clock || 'live'}` : over ? '' : ' · FT';
+    return `${title(g)}${state}`;
+  };
+  return { over, text: [`<b>${over ? '🏁 Final scores' : '🔴 Live scores'} · ${kickoffDay(now)}</b>`,
+    ...Object.entries(LEAGUE_NAMES).filter(([l]) => games.some((g) => g.league === l)).map(([l, n]) => `\n<b>${n}</b>\n${games.filter((g) => g.league === l).map(line).join('\n')}`)].join('\n') };
+}

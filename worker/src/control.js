@@ -1,5 +1,5 @@
 // Owner commands (/pause, /resume, /status) and the one-time first match report.
-import { LEAGUES } from './core.js';
+import { LEAGUES, SENDERS } from './core.js';
 import { LEAGUE_NAMES } from './format.js';
 import { PAUSED } from './store.js';
 import { isDry, tellOwner } from './telegram.js';
@@ -8,25 +8,36 @@ const HM = { hour: '2-digit', minute: '2-digit' }, DAY_HM = { weekday: 'short', 
 const eat = (sec, o = HM) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', ...o }).format(new Date(sec * 1000));
 const dayStart = (now) => Math.floor((now + 10800) / 86400) * 86400 - 10800; // midnight in Dar es Salaam
 const n = (x) => Number(x || 0).toLocaleString('en-US');
-const marks = LEAGUES.map(() => '?').join(',');
+const marks = LEAGUES.map(() => '?').join(','), senderMarks = SENDERS.map(() => '?').join(',');
 
-const skipQueue = (env) => env.DB.prepare(`UPDATE posted_events SET status='skipped', payload=NULL WHERE league IN (${marks}) AND status='queued'`).bind(...LEAGUES);
+// The text of a skipped edit is kept, because it may still be needed when the pause ends.
+const skipQueue = (env) => env.DB.prepare(`UPDATE posted_events SET status='skipped' WHERE league IN (${senderMarks}) AND status='queued'`).bind(...SENDERS);
 const setPaused = (env, v) => env.DB.prepare("INSERT INTO settings (key, value) VALUES ('paused', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(v);
 export const pause = (env) => env.DB.batch([setPaused(env, '1'), skipQueue(env)]);
-// Anything still waiting is skipped before the switch is released, so nothing old comes out.
-export const resume = (env) => env.DB.batch([skipQueue(env), setPaused(env, '0')]);
+// Posts from the pause stay skipped. Corrections to messages that were already in the group are sent now
+// (of several for one message the sender uses only the last).
+const skipped = `league IN (${senderMarks}) AND status='skipped' AND payload IS NOT NULL`;
+export const resume = (env, now = Math.floor(Date.now() / 1000)) => env.DB.batch([
+  skipQueue(env),
+  env.DB.prepare(`UPDATE posted_events SET status='queued', posted_at=? WHERE ${skipped} AND kind LIKE '%\\_edit' ESCAPE '\\'
+    AND EXISTS (SELECT 1 FROM posted_events t WHERE t.event_key=posted_events.target AND (t.telegram_message_id IS NOT NULL OR t.status='merged'))`).bind(now, ...SENDERS),
+  env.DB.prepare(`UPDATE posted_events SET payload=NULL WHERE ${skipped}`).bind(...SENDERS),
+  setPaused(env, '0'),
+]);
 
 const usageLine = (u) => `D1 today (UTC day, counted by the bot): ${n(u?.r)} of 5,000,000 reads, ${n(u?.w)} of 100,000 writes`;
 const errorLines = (rows) => (rows.length ? ['Errors:', ...rows.map((e) => `• ${eat(e.last_at)} ${e.league} ×${e.count}: ${e.text.slice(0, 150)}`)] : ['Errors: none']);
 
+const restText = (d) => d && (d === 'none' ? 'on a break' : `on a break until ${Number(d.slice(6))} ${new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-01T12:00Z`).toLocaleString('en-GB', { month: 'short' })}`);
 export async function status(env, usage, now) {
   const from = dayStart(now);
-  const [paused, games, sent, errors, waiting] = await env.DB.batch([
+  const [paused, games, sent, errors, waiting, rests] = await env.DB.batch([
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
     env.DB.prepare(`SELECT league, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${marks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...LEAGUES, now - 5 * 3600, now + 36 * 3600),
     env.DB.prepare('SELECT action, count(*) AS c FROM sent_log WHERE time>=? GROUP BY action').bind(new Date(from * 1000).toISOString()),
     env.DB.prepare('SELECT league, text, count, last_at FROM errors WHERE last_at>=? ORDER BY last_at DESC LIMIT 5').bind(from),
-    env.DB.prepare(`SELECT count(*) AS c FROM posted_events WHERE league IN (${marks}) AND status='queued'`).bind(...LEAGUES),
+    env.DB.prepare(`SELECT count(*) AS c FROM posted_events WHERE league IN (${senderMarks}) AND status='queued'`).bind(...SENDERS),
+    env.DB.prepare("SELECT key, value FROM settings WHERE key IN (" + marks + ") AND value<>''").bind(...LEAGUES.map((l) => `rest:${l}`)),
   ]);
   const on = games.results.filter((m) => m.status !== 'pre');
   const next = games.results.find((m) => m.status === 'pre' && m.kickoff_utc > now);
@@ -35,7 +46,7 @@ export async function status(env, usage, now) {
     isDry(env) ? '🧪 DRY RUN: nothing is sent to the group' : paused.results[0].p ? '⏸ PAUSED: nothing is sent to the group' : '✅ LIVE',
     ...(isDry(env) && paused.results[0].p ? ['⏸ Also paused'] : []),
     '', 'Live matches:',
-    ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`).join('; ') || 'none'}`),
+    ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`).join('; ') || restText(rests.results.find((r) => r.key === `rest:${l}`)?.value) || 'none'}`),
     next ? `Next kickoff: ${next.home} v ${next.away}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
     '', `Sent today: ${n((count.post || 0) + (count.reply || 0))} messages and ${n(count.edit)} edits. Waiting: ${waiting.results[0].c}`,
     '', 'Last ESPN fetch:',
@@ -90,8 +101,9 @@ export async function webhook(req, env, getUsage, now) {
       await pause(env);
       await tell('⏸ Paused. Nothing more goes to the group. I keep following the matches.\nSend /resume to start again. What happens in between will be skipped.');
     } else if (cmd === '/resume') {
-      await resume(env);
-      await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed. New events will be posted from now on.');
+      await resume(env, now);
+      for (const l of SENDERS) await env.SENDER?.get(env.SENDER.idFromName(l)).kick(l);
+      await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed. New events will be posted from now on. Corrections to earlier messages are sent now.');
     } else if (cmd === '/status') await tell(await status(env, await getUsage(), now));
     else if (cmd.startsWith('/')) await tell('Commands:\n/status: what the bot is doing\n/pause: stop all group messages now\n/resume: start again');
   } catch (e) {
@@ -99,4 +111,22 @@ export async function webhook(req, env, getUsage, now) {
     await tell(`⚠️ ${cmd} may not have worked: ${e.message}. Please try again.`);
   }
   return ok();
+}
+
+// Read-only feed of finished matches for another project: GET /results?since=YYYY-MM-DD[&after=cursor]
+// with the header X-Results-Token. 100 matches per answer; "next" holds the cursor for the rest.
+const PAGE = 100;
+export async function resultsFeed(req, env) {
+  const no = (status, error) => Response.json({ error }, { status });
+  const q = new URL(req.url).searchParams, since = q.get('since') || '', after = q.get('after') || '';
+  if (!same(req.headers.get('x-results-token'), env.RESULTS_TOKEN)) return no(401, 'missing or wrong X-Results-Token');
+  if (req.method !== 'GET') return no(405, 'only GET');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || Number.isNaN(Date.parse(since))) return no(400, 'since must be YYYY-MM-DD');
+  const [date, id] = after ? after.split('|') : [since, ''];
+  const r = await env.DB.prepare(`SELECT * FROM results WHERE league IN (${marks}) AND date>=? AND (date>? OR event_id>?) ORDER BY date, event_id LIMIT ${PAGE + 1}`).bind(...LEAGUES, date, date, id || '').all();
+  const rows = r.results.slice(0, PAGE), last = rows.at(-1);
+  // stats and goals are stored as JSON already, so they are passed on as they are.
+  const one = ({ stats, goals, updated_at, ...x }) => `${JSON.stringify({ ...x, updated_at: new Date(updated_at * 1000).toISOString() }).slice(0, -1)},"stats":${stats || 'null'},"goals":${goals || '[]'}}`;
+  const next = r.results.length > PAGE ? `${last.date}|${last.event_id}` : null;
+  return new Response(`{"count":${rows.length},"next":${JSON.stringify(next)},"results":[${rows.map(one).join(',')}]}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 }
