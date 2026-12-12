@@ -59,6 +59,11 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Parse at most one summary per Worker run; give each league its own run.
 - Telegram allows about 20 messages per minute in one group.
 
+## Telegram rules
+- Bots cannot see other bots' messages, not even as admins.
+- Only the bot that sent a message can edit, delete, reply to or check it. The General bot cannot do this for league bots.
+- Never trust the "OK" of a bulk delete (`deleteMessages`): it silently skips messages the bot cannot see. Delete one by one and verify each message with its own bot. `scripts/replay_cleanup.js` does this.
+
 ## How the Worker is built (details in REPORT_PHASE2.md)
 - `worker/src`: index.js (clock and self-calls), core.js (one league minute, one summary), engine.js (match logic, no I/O), format.js (all message texts), espn.js, store.js (D1, fills the queue), sender.js (sends the queue: limits, priority, merging), control.js (webhook, owner commands, first match report), telegram.js (group messages blocked unless DRY_RUN is exactly "false").
 - League and summary runs are separate self-calls through the `SELF` service binding; each gets its own 10 ms CPU (tested).

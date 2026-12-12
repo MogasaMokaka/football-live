@@ -13,6 +13,7 @@ const LIVE = process.argv.includes('--live');
 const MATCHES = [['esp.1', '401882785', 'Athletic Club v Real Madrid'], ['eng.1', '401879216', 'AFC Bournemouth v Hull City']];
 const TICK = 6;                    // real seconds per match minute
 const SPEED = LIVE ? 1 : 8;        // only the rehearsal runs faster
+const BOTS = ['EPL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'LIGUE1'];
 const LOG = path.join(ROOT, 'data', 'replay_log.jsonl');
 const INTRO = (name) => `🧪 REPLAY TEST — not a live match\n${name}, already played. Sped up: 1 match minute = about ${TICK} seconds.`;
 
@@ -51,10 +52,11 @@ function liveMatchSoon() {
     const j = await res.json();
     if (!j.ok) note(`${method} refused: ${j.error_code} ${j.description}${j.parameters?.retry_after ? `, wait ${j.parameters.retry_after}s` : ''}`);
     if (LIVE && Date.now() - began > 3000) note(`${method} took ${Math.round((Date.now() - began) / 1000)}s`);
-    if (j.ok && LIVE && method.startsWith('send')) record(j.result.message_id, body.message_thread_id);
+    if (j.ok && LIVE && method.startsWith('send')) record(j.result.message_id, body.message_thread_id, url);
     return new Response(JSON.stringify(j));
   };
-  const record = (message_id, thread) => fs.appendFileSync(LOG, JSON.stringify({ message_id, thread, time: new Date().toISOString() }) + '\n');
+  // The bot is logged too: only the bot that posted a message can delete it.
+  const record = (message_id, thread, url) => fs.appendFileSync(LOG, JSON.stringify({ message_id, thread, bot: BOTS.find((b) => url.includes(`/bot${secrets['TG_TOKEN_' + b]}/`)), time: new Date().toISOString() }) + '\n');
 
   const show = async ([league, id, name]) => {
     const env = { ...secrets, DB: fakeD1(), DRY_RUN: 'false' };
