@@ -1,10 +1,15 @@
 // League tables: reading ESPN's standings and showing them. Used by the Worker and by GitHub Actions.
-import { LEAGUE_NAMES, codeOf, esc } from './format.js';
+import { leagueCodes } from './codes.js';
+import { LEAGUE_NAMES, esc } from './format.js';
 
-export const parseTable = (json) => (json.children?.[0]?.standings ?? json.standings).entries.map((e) => {
-  const s = Object.fromEntries(e.stats.map((x) => [x.name, x.value ?? 0]));
-  return { id: e.team.id, name: e.team.shortDisplayName, code: codeOf(e.team.abbreviation, e.team.shortDisplayName), rank: s.rank, p: s.gamesPlayed, w: s.wins, d: s.ties, l: s.losses, gd: s.pointDifferential, pts: s.points };
-}).sort((a, b) => a.rank - b.rank);
+export function parseTable(json, league) {
+  const entries = (json.children?.[0]?.standings ?? json.standings).entries;
+  const codes = leagueCodes(league, entries.map(({ team: t }) => ({ id: t.id, abbreviation: t.abbreviation, name: t.shortDisplayName })));
+  return entries.map((e) => {
+    const s = Object.fromEntries(e.stats.map((x) => [x.name, x.value ?? 0]));
+    return { id: e.team.id, name: e.team.shortDisplayName, code: codes[e.team.id], rank: s.rank, p: s.gamesPlayed, w: s.wins, d: s.ties, l: s.losses, gd: s.pointDifferential, pts: s.points };
+  }).sort((a, b) => a.rank - b.rank);
+}
 
 // Positions only mean something once a few rounds have been played.
 export const rankOf = (rows, id) => (rows?.[0]?.p >= 3 && rows.find((r) => r.id === id)?.rank) || 0;

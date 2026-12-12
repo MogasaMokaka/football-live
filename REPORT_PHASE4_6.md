@@ -70,3 +70,6 @@ Example answer:
 
 ## Not proven yet
 The scores board, big moments and result posts have passed tests and replays, but have not run during real matches.
+
+## Team codes (added 12 December 2026, deployed 08:15 EAT)
+Tables use fixed codes from `config/team_codes.json` for all 96 teams. A team that is not in the file gets ESPN's code if it fits the name and is free in its league, otherwise letters of its name, and the owner is told once. "MCF" was ESPN's code for Málaga (Málaga Club de Fútbol); it is now MAL.

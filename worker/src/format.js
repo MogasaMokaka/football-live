@@ -1,12 +1,13 @@
 // Every message text, as HTML: ordinary messages use Telegram's HTML parse mode, rich ones its rich HTML. Escape every name.
 // A match shows ESPN's short team names; the full names stay in m.home and m.away.
+import { knownCode, newCode } from './codes.js';
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const DAR = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', hour: '2-digit', minute: '2-digit' });
 export const teamName = (m, t) => m[`${t}_short`] || m[t];
 // The same match with short codes as names, for messages that get too long.
-const coded = (m) => ({ ...m, home_short: m.home_code || m.home_short, away_short: m.away_code || m.away_short });
+const coded = (m) => ({ ...m, home_short: tableCode(m, 'home'), away_short: tableCode(m, 'away') });
 const title = (m, h = m.home_score, a = m.away_score) => `${esc(teamName(m, 'home'))} ${h}–${a} ${esc(teamName(m, 'away'))}`;
 // Position in the match, for sorting. ESPN's own clock stops at 45 and 90 in stoppage time, so the shown minute counts:
 // 45'+2' = 4502, 46' = 4600. Something from the half-time break (second period, still at 45') comes after all first-half stoppage time.
@@ -45,9 +46,12 @@ export function compactStats(stats) {
   return [row('Possession %', 'possessionPct'), row('Shots', 'totalShots'), row('On target', 'shotsOnTarget'), row('Corners', 'wonCorners'),
     row('Fouls', 'foulsCommitted'), row('Offsides', 'offsides'), row('Saves', 'saves'), row('Yellow cards', 'yellowCards'), row('Red cards', 'redCards')].filter(Boolean);
 }
-// Table headers are 3-letter codes, so both columns have the same width on a phone.
-export const codeOf = (code, name) => (/^\p{L}{3}$/u.test(code || '') ? code : name.replace(/[^\p{L}]/gu, '').slice(0, 3)).toUpperCase();
-export const tableCode = (m, t) => codeOf(m[`${t}_code`], teamName(m, t));
+// Table headers are 3-character codes, so both columns have the same width on a phone. A team that is not in the code
+// map uses the code from its league table, saved in the match before kick-off.
+export function tableCode(m, t) {
+  const of = (x) => knownCode(m.league, m[`${x}_id`]) || m.state?.codes?.[x], other = t === 'home' ? 'away' : 'home';
+  return of(t) || newCode(m[`${t}_code`], teamName(m, t), new Set([of(other) || (t === 'away' && tableCode(m, 'home'))]));
+}
 const table = (m, list) => `<table bordered compact><tr><th align="center">${esc(tableCode(m, 'home'))}</th><th></th><th align="center">${esc(tableCode(m, 'away'))}</th></tr>${list.map(([l, x, y]) => `<tr><td align="center">${x}</td><td align="center">${l}</td><td align="center">${y}</td></tr>`).join('')}</table>`;
 const goalLine = (m, g) => [order(g), `<li>⚽ ${esc(g.d)} <b>${esc(teamName(m, g.t))}</b>: ${esc(scorer(g))}</li>`];
 const redLine = (m, r) => [order(r), `<li>🟥 ${esc(r.d)} <b>${esc(teamName(m, r.t))}</b>: ${esc(r.name || 'Unknown')}</li>`];

@@ -113,15 +113,23 @@ await test('pinned table: posted and pinned once, later only edited, survives a 
   await pause(q.env); await step(); assert.equal(q.group().length, 0); await resume(q.env, Math.floor(now));
   await step(); await step(); pts = 41; await step();
   await pause(q.env); pts = 42; await step(); await resume(q.env, Math.floor(now)); await q.go('eng.1');
-  assert.deepEqual(q.telegram.calls.map((c) => c.method), ['sendRichMessage', 'pinChatMessage', 'editMessageText', 'editMessageText']);
-  const id = [...q.telegram.shown.keys()][0]; assert.ok(q.telegram.calls.slice(1).every((c) => c.message_id === id));
+  assert.deepEqual(q.group().map((c) => c.method), ['sendRichMessage', 'pinChatMessage', 'editMessageText', 'editMessageText']);
+  const id = [...q.telegram.shown].find(([, x]) => x.text.includes('📊'))[0]; assert.ok(q.group().slice(1).every((c) => c.message_id === id));
   assert.equal((q.telegram.shown.get(id).text.match(/<tr>/g) || []).length, 1 + 6 + 1 + 3 + 1 + 20);
+});
+await test('a team missing from the code map: owner told once', async () => {
+  const j = standings(40), known = ['349', '359', '362', '337', '331', '363', '388', '384', '368', '370', '306', '373', '357', '364', '360', '382', '361', '393', '366'];
+  j.children[0].standings.entries.forEach((e, i) => { e.team.id = known[i] ?? '376'; if (i === 19) Object.assign(e.team, { shortDisplayName: 'Southampton', abbreviation: 'SOU' }); });
+  now += 100; const q = setup({ espn: () => j });
+  for (let i = 0; i < 3; i++) { await runTable(q.env, 'eng.1', Math.floor(now)); now += 4000; }
+  const told = q.telegram.calls.filter((c) => c.chat_id === '42').map((c) => c.text);
+  assert.equal(told.length, 1); assert.match(told[0], /Premier League: Southampton \(ESPN ID 376\).*as SOU/);
 });
 await test('a goal goes before table and board edits', async () => {
   const q = setup({ espn: () => standings(40) }); now += 100;
   await runTable(q.env, 'eng.1', Math.floor(now));
   await commit(q.env, { event_id: 'a', league: 'eng.1', state: {} }, JSON.stringify([undefined, undefined, undefined, undefined, {}]), [{ kind: 'goal', action: 'post', key: 'a:goal:1', text: 'GOAL', topic: 'main' }], Math.floor(now));
-  await q.go('eng.1'); assert.deepEqual(q.telegram.calls.map((c) => c.text ?? 'x').slice(0, 2), ['GOAL', 'GOAL']);
+  await q.go('eng.1'); assert.deepEqual(q.group().map((c) => c.text ?? 'x').slice(0, 2), ['GOAL', 'GOAL']);
 });
 
 await test('alerts: ESPN failing, stuck league, missing details, error spike; quiet otherwise', () => {

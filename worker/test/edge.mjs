@@ -1,5 +1,6 @@
 // Awkward situations, run through the real code with ESPN faked. Usage: node test/edge.mjs
 import assert from 'node:assert/strict';
+import { leagueCodes, newCode } from '../src/codes.js';
 import { tableCode } from '../src/format.js';
 import { pickSummaries } from '../src/engine.js';
 import { runLeague } from '../src/core.js';
@@ -158,7 +159,16 @@ await test('several matches at half-time in one minute: up to 3 get their detail
   assert.ok(pickSummaries(list, 10).every((x) => x.event_id !== 'goal'));
   assert.deepEqual(pickSummaries(list.slice(0, 1), 10).map((x) => x.event_id), ['goal']);
 });
-await test('table headers: ESPN code, or the first 3 letters of the short name', () => {
-  const code = (home_code, home_short) => tableCode({ home_code, home_short, home: 'Full Name' }, 'home');
-  assert.deepEqual([code('BOU', 'Bournemouth'), code('LYON', 'Lyon'), code('ROMA', 'AS Roma'), code(null, 'Málaga'), code('B04', 'Leverkusen')], ['BOU', 'LYO', 'ASR', 'MÁL', 'LEV']);
+await test('team codes: the map holds 96 teams, 3 characters, unique in their league', async () => {
+  const map = (await import('../../config/team_codes.json', { with: { type: 'json' } })).default;
+  assert.deepEqual(Object.values(map).map((l) => Object.keys(l).length), [20, 20, 20, 18, 18]);
+  for (const l of Object.values(map)) { const c = Object.values(l).map((x) => x.code); assert.equal(new Set(c).size, c.length); assert.ok(c.every((x) => /^[A-Z][A-Z0-9]{2}$/.test(x))); }
+  const code = (league, home_id, o = {}) => tableCode({ league, home_id, home_code: 'ZZZ', home: 'X', away: 'Other', ...o }, 'home');
+  assert.deepEqual([code('eng.1', '382'), code('esp.1', '99'), code('ger.1', '131'), code('fra.1', '176')], ['MCI', 'MAL', 'B04', 'OMA']);
+  // A new team: ESPN's code if it fits the name, else the first letters, never a code that is taken.
+  assert.equal(newCode('SOU', 'Southampton', new Set()), 'SOU'); assert.equal(newCode('MCF', 'Málaga', new Set()), 'MAL');
+  assert.equal(newCode('MCF', 'Málaga', new Set(['MAL'])), 'MAA'); assert.equal(newCode('SOUT', 'Southampton', new Set(['SOU'])), 'SOT'); assert.equal(newCode(null, '1. FC Ö', new Set()), 'FCO');
+  assert.deepEqual(Object.values(leagueCodes('eng.1', [{ id: '9', abbreviation: 'LIV', name: 'Livingston' }, { id: '364', abbreviation: 'LIV', name: 'Liverpool' }])).sort(), ['LII', 'LIV']);
+  const two = { league: 'eng.1', home: 'Same Town', away: 'Same Town B', state: {} };
+  assert.notEqual(tableCode(two, 'home'), tableCode(two, 'away')); assert.equal(code('eng.1', '9', { state: { codes: { home: 'ABC' } } }), 'ABC');
 });

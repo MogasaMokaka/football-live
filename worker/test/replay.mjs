@@ -204,7 +204,7 @@ if (a === 'all') {
     if (r.result.home !== teams.home || /undefined|null|NaN/.test(shownAll)) issues.push('bad name or value');
     if (![...got.values()].filter((x) => x.text.includes('⏸ Half-time')).every((x) => x.text.includes('Possession'))) issues.push('half-time without stats');
     const heads = [...shownAll.matchAll(/<table[^>]*><tr><th[^>]*>(.*?)<\/th><th><\/th><th[^>]*>(.*?)<\/th>/g)];
-    if (!heads.length || heads.some((h) => !/^\p{Lu}{3}$/u.test(h[1]) || !/^\p{Lu}{3}$/u.test(h[2]) || h[1] === h[2])) issues.push('table headers are not two different 3-letter codes');
+    if (!heads.length || heads.some((h) => !/^[A-Z][A-Z0-9]{2}$/.test(h[1]) || !/^[A-Z][A-Z0-9]{2}$/.test(h[2]) || h[1] === h[2])) issues.push('table headers are not two different 3-character codes');
     // Only tags Telegram knows, and no loose & or <.
     if (/<(?!\/?(?:b|s|h3|h4|p|ul|li|table|tr|th|td|details|summary|blockquote|br)\b)|&(?!amp;|lt;|gt;)/.test(shownAll)) issues.push('text not escaped');
     if (lines(r.log.map((x) => x.text)) !== lines([...v.telegram.shown.values()].map((x) => x.text))) issues.push('key moments lost or repeated');

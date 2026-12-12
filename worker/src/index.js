@@ -29,7 +29,7 @@ export class Runner extends WorkerEntrypoint {
 export class Clock extends DurableObject {
   async start() {
     const mon = (await this.ctx.storage.get('mon')) || {};
-    await this.ctx.storage.put('mon', { ...mon, wake: {} }); // also makes every league look at the database again
+    await this.ctx.storage.put('mon', { ...mon, wake: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])) }); // also makes every league look at the database again and checks every table
     const had = await this.ctx.storage.getAlarm();
     if (!had) await this.ctx.storage.setAlarm(nextMinute());
     return { alreadyRunning: !!had, next: new Date(await this.ctx.storage.getAlarm()).toISOString() };

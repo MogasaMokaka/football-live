@@ -1,7 +1,9 @@
 // One league's minute, and one match's summary. Each is called as its own Worker run.
 import { espnDay, fetchBoard, fetchFixtures, fetchSummary, fetchTable } from './espn.js';
 import { applyBoard, applySummary, makeResult, pickSummaries, reserve } from './engine.js';
-import { board, hhmm, kickoffDay } from './format.js';
+import { knownCode } from './codes.js';
+import { LEAGUE_NAMES, board, hhmm, kickoffDay } from './format.js';
+import { isDry, tellOwner } from './telegram.js';
 import { alert, commit, enqueue, load, meter, PAUSED, snapshot } from './store.js';
 import { parseTable, pinnedTable, rankOf } from './table.js';
 
@@ -48,7 +50,13 @@ export async function runLeague(rawEnv, league, now, calls) {
       // Table positions before kick-off decide what counts as a big game.
       const t = await env.DB.prepare('SELECT rows FROM tables WHERE league=?').bind(league).first();
       const rows = t && JSON.parse(t.rows);
-      for (const m of playing) m.state.rk ??= [rankOf(rows, m.home_id), rankOf(rows, m.away_id)];
+      for (const m of playing) {
+        m.state.rk ??= [rankOf(rows, m.home_id), rankOf(rows, m.away_id)];
+        for (const t of ['home', 'away']) {
+          const row = !knownCode(league, m[`${t}_id`]) && rows?.find((r) => r.id === m[`${t}_id`]);
+          if (row) (m.state.codes ??= {})[t] = row.code;
+        }
+      }
     }
     if (playing.length) {
       const first = Math.min(...playing.map((m) => m.kickoff_utc));
@@ -159,7 +167,7 @@ async function refreshFixtures(env, league, now) {
 // Saves a league's table and keeps its pinned message up to date: posted and pinned once, then only edited.
 export async function runTable(rawEnv, league, now) {
   const env = meter(rawEnv), key = `table:${league}`;
-  const rows = parseTable(await fetchTable(league)), json = JSON.stringify(rows);
+  const rows = parseTable(await fetchTable(league), league), json = JSON.stringify(rows);
   const [old, post, paused] = await env.DB.batch([
     env.DB.prepare('SELECT rows FROM tables WHERE league=?').bind(league),
     env.DB.prepare('SELECT status FROM posted_events WHERE event_key=?').bind(key),
@@ -176,7 +184,18 @@ export async function runTable(rawEnv, league, now) {
     ops = [{ ...base, kind: 'table', action: 'post', key }, { kind: 'pin', action: 'pin', key: `${key}:pin`, target: key, topic: 'main', text: '' }];
   }
   const queued = save.length || ops.length ? await enqueue(env, league, ops, now, save) : 0;
+  for (const r of rows.filter((x) => !knownCode(league, x.id))) await newTeam(env, league, r);
   return { usage: env.usage, queued };
+}
+
+// Tells the owner once about a team that is missing from the code map.
+async function newTeam(env, league, r) {
+  if (isDry(env)) return;
+  const key = `newteam:${r.id}`;
+  const first = await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING RETURNING key').bind(key, r.code).all();
+  if (!first.results.length) return;
+  const sent = await tellOwner(env, `🆕 New team in ${LEAGUE_NAMES[league]}: ${r.name} (ESPN ID ${r.id}). It is not in config/team_codes.json, so tables show it as ${r.code} for now. Tell me the right code and I will add it.`);
+  if (!sent.ok && !sent.unknown) await env.DB.prepare('DELETE FROM settings WHERE key=?').bind(key).run(); // try again next time
 }
 
 // The live scores board in General: one message per match day, edited while matches are live.

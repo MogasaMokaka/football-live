@@ -37,7 +37,7 @@ const games = async (league, day) => {
   return parseBoard(raw).map((g) => ({ ...g, league, homeShort: g.homeShort || g.home, awayShort: g.awayShort || g.away, homeForm: forms.get(g.id).home, awayForm: forms.get(g.id).away }));
 };
 const all = async (day) => (await Promise.all(LEAGUES.map((l) => games(l, day)))).flat().sort((a, b) => a.kickoff - b.kickoff || (a.id > b.id ? 1 : -1));
-const table = async (league) => parseTable(await json(`/v2/sports/soccer/${league}/standings`));
+const table = async (league) => parseTable(await json(`/v2/sports/soccer/${league}/standings`), league);
 const tables = async (list) => Object.fromEntries(await Promise.all([...new Set(list.map((g) => g.league))].map(async (l) => [l, await table(l)])));
 async function lastMeeting(g) {
   const s = (await json(`/site/v2/sports/soccer/${g.league}/summary?event=${g.id}`)).seasonseries?.find((x) => x.type === 'head-to-head');

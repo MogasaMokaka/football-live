@@ -36,7 +36,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 
 ### Messages
 - Always name the match. Every event shows its minute, except kick-off and half-time.
-- Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. Table headers are the exception: always 3-letter codes (`tableCode` in format.js), also in future tables. `results` keeps the full names.
+- Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. Table headers are the exception: always 3-character codes, also in future tables. Codes come from `config/team_codes.json` (by ESPN team ID); rules and fallback are in `worker/src/codes.js`. New teams each season: the owner is told once, then add them to the map. `results` keeps the full names.
 - Telegram rich messages for lineups, HT, FT and daily posts. Goal alerts are ordinary messages so the notification shows everything: "⚽ GOAL! <team>", score with the scoring side bold, minute and scorer, then "🅰️ <assist>" by edit.
 - Key moments: one bold match header per message, then one line per moment starting with the minute. Icons: 🧤 save, 😮 near miss, 🥅 woodwork, 🔄 sub (⬆️ in ⬇️ out), 🟨 booking, 🚑 injury.
 - VAR ruled-out goal = reply "🚫 NO GOAL!" + original edited to strikethrough and "❌ Ruled out by VAR". Scorer corrections = edit.
