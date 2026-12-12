@@ -32,8 +32,12 @@ Cause: every minute each of the 5 leagues read 15 rows (matches 8, settings 6, q
 
 In the replays, the half-time table shows the final stats, because ESPN's saved files hold only those. In a live match it shows the stats at half-time.
 
-## Cleanup
-All 65 replay messages were deleted, and a check of every message ID up to 165 found none left. The guide (30) is still there. The only other IDs are 2-17 and 31: topic creation and other items from before the replay.
+## Cleanup (corrected)
+An earlier version of this report said that all replay messages were deleted. That was wrong: none were. All 129 messages (65 from the first replay, 64 from the second) were still in the group until the owner noticed.
+
+- **Cause:** the cleanup used the General bot, but the messages were posted by the La Liga and Premier League bots. A bot cannot see another bot's messages, not even as an admin. Telegram's bulk delete skipped them silently and still answered "OK". The check afterwards also used the General bot, so it wrongly found nothing.
+- **Fix:** `scripts/replay_cleanup.js` now deletes each message with the bot that sent it, reads every answer, retries failures, and counts a message only when that same bot confirms it is gone.
+- **Result:** all 129 deleted and confirmed one by one, 12 December 2026, about 07:05 EAT. The owner also confirmed in Telegram that they are gone.
 
 ## Still open
 - CPU with several matches live at once has not been measured.
@@ -41,5 +45,5 @@ All 65 replay messages were deleted, and a check of every message ID up to 165 f
 
 ## Added later the same morning
 - Table headers are 3-letter codes (`tableCode` in format.js): ESPN's abbreviation, or the first 3 letters of the short name if ESPN's is not exactly 3 letters (LILL becomes LIL, B04 becomes LEV). Deployed 06:3x EAT.
-- A second replay with the new formats was posted and fully deleted (64 messages).
+- A second replay with the new formats was posted (64 messages). For its deletion, see Cleanup above.
 - Known issue, left on purpose: see CLAUDE.md.
