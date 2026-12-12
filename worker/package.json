@@ -1,0 +1,13 @@
+{
+  "name": "football-live-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/cut.mjs && node test/edge.mjs && node test/replay.mjs all",
+    "deploy": "npm test && wrangler deploy",
+    "tail": "wrangler tail --format json"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

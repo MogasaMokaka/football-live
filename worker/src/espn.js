@@ -1,0 +1,115 @@
+// Fetches ESPN JSON and reduces it to the few fields the engine uses.
+const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+
+async function getText(url) {
+  let last;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(12000), headers: { accept: 'application/json' } });
+      if (r.ok) return await r.text();
+      last = new Error('ESPN HTTP ' + r.status);
+      await r.body?.cancel();
+    } catch (e) { last = new Error('ESPN ' + (e.name === 'TimeoutError' ? 'timeout' : e.message)); }
+  }
+  throw last;
+}
+
+const ET = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+// ESPN groups matches by US Eastern day.
+export const espnDay = (sec) => ET.format(new Date(sec * 1000)).replace(/-/g, '');
+
+const side = (comp) => {
+  const home = comp.competitors.find((c) => c.homeAway === 'home');
+  const away = comp.competitors.find((c) => c.homeAway === 'away');
+  return { home, away };
+};
+
+export function parseBoard(json) {
+  return (json.events || []).map((e) => {
+    const c = e.competitions[0];
+    const { home, away } = side(c);
+    const of = (id) => (id === home.team.id ? 'home' : 'away');
+    const details = (c.details || []).filter((d) => !d.shootout && (d.scoringPlay || d.redCard)).map((d) => ({
+      goal: !!d.scoringPlay, red: !!d.redCard, t: of(d.team?.id),
+      id: d.athletesInvolved?.[0]?.id ?? null, name: d.athletesInvolved?.[0]?.displayName ?? null,
+      v: d.clock?.value ?? 0, d: d.clock?.displayValue || '', og: d.ownGoal ? 1 : 0, pen: d.penaltyKick ? 1 : 0,
+    }));
+    return {
+      id: e.id, kickoff: Math.floor(Date.parse(e.date) / 1000),
+      name: e.status.type.name, state: e.status.type.state,
+      clock: e.status.clock || 0, display: e.status.displayClock || '',
+      home: home.team.displayName, away: away.team.displayName,
+      homeCode: home.team.abbreviation, awayCode: away.team.abbreviation, homeId: home.team.id, awayId: away.team.id,
+      homeScore: Number(home.score) || 0, awayScore: Number(away.score) || 0, details,
+    };
+  });
+}
+
+export function parseSummary(json) {
+  const c = json.header.competitions[0];
+  const { home, away } = side(c);
+  const byName = (n) => (n === home.team.displayName ? 'home' : n === away.team.displayName ? 'away' : null);
+  const who = (p) => (p?.participants || []).map((x) => ({ id: x.athlete?.id, name: x.athlete?.displayName })).filter((x) => x.name);
+  const events = (json.keyEvents || []).filter((k) => k.scoringPlay || k.type?.text === 'Red Card').filter((k) => !k.shootout).map((k) => ({
+    goal: !!k.scoringPlay, type: k.type.text, t: k.team?.id === home.team.id ? 'home' : 'away',
+    v: k.clock?.value ?? 0, d: k.clock?.displayValue || '', people: who(k), text: k.text || '',
+  }));
+  const plays = [];
+  const seen = new Set();
+  for (const x of json.commentary || []) {
+    // Two lines can share one play ID (a foul and its free kick), so keep the first only.
+    if (!x.play?.id || seen.has(x.play.id)) continue;
+    seen.add(x.play.id);
+    plays.push({
+      id: x.play.id, type: x.play.type?.text || '', t: byName(x.play.team?.displayName),
+      v: x.play.clock?.value ?? x.time?.value ?? 0, d: x.time?.displayValue || '', people: who(x.play), text: x.text || '',
+    });
+  }
+  const rosters = {};
+  for (const r of json.rosters || []) {
+    const list = (r.roster || []).map((p) => ({ starter: !!p.starter, name: p.athlete?.displayName, pos: p.position?.abbreviation || '', no: p.jersey || '' })).filter((p) => p.name);
+    rosters[r.homeAway] = { formation: r.formation || '', starters: list.filter((p) => p.starter), subs: list.filter((p) => !p.starter) };
+  }
+  const stats = {};
+  for (const b of json.boxscore?.teams || []) if (b.homeAway) stats[b.homeAway] = Object.fromEntries((b.statistics || []).map((s) => [s.name, s.displayValue]));
+  const ht = [home, away].map((t) => t.linescores?.[0]?.displayValue);
+  return { events, plays, rosters, stats, ht: ht.every((x) => x != null) ? ht.map(Number) : null };
+}
+
+// Most of the ~410 KB summary is odds, news, videos and links. Parsing only the needed sections saves most of the CPU.
+// Quotes inside JSON strings are always escaped, so ,"key": can only be a real key.
+// ESPN shuffles the middle sections, so each one lists every section that has been seen to follow it.
+const SECTIONS = {
+  boxscore: ['{"boxscore":', /,"(?:format|gameInfo)":/g],
+  rosters: [',"rosters":[', /,"(?:news|article|videos|header)":/g],
+  header: [',"header":{"id":', /,"(?:article|videos|news|seasonseries|keyEvents)":|(?<=\}),"wallclockAvailable":/g], // the header also has an inner wallclockAvailable
+  keyEvents: [',"keyEvents":[', /,"commentary":/g],
+  commentary: [',"commentary":[', /,"(?:wallclockAvailable|meta|standings)":/g],
+};
+export function cut(text, wanted) {
+  const out = {};
+  for (const key of wanted) {
+    const [mark, next] = SECTIONS[key];
+    const at = text.indexOf(mark);
+    if (at < 0) {
+      // Before kickoff some sections do not exist yet. Present under another shape means the layout changed.
+      if (key === 'header' || text.includes(`"${key}":`)) return null;
+      continue;
+    }
+    const from = at + `,"${key}":`.length;
+    next.lastIndex = from;
+    const end = next.exec(text);
+    if (!end) return null;
+    try { out[key] = JSON.parse(text.slice(from, end.index)); } catch { return null; }
+  }
+  return out;
+}
+export function readSummary(text, withRosters) {
+  const wanted = ['boxscore', 'header', 'keyEvents', 'commentary', ...(withRosters ? ['rosters'] : [])];
+  try { const part = cut(text, wanted); if (part) return parseSummary(part); } catch { /* fall through to the full parse */ }
+  console.log('summary layout changed: using the full parse');
+  return parseSummary(JSON.parse(text));
+}
+
+export const fetchBoard = async (league, day) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`)));
+export const fetchSummary = async (league, id, withRosters) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`), withRosters);

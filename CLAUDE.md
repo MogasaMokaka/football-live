@@ -25,7 +25,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Backups: football-data.org free (delayed results/tables), TheSportsDB free (badges, optional).
 
 ### Live engine
-- Cloudflare Worker, one per-minute cron, work split per league.
+- Cloudflare Worker, one run per league per minute. The timer is a Durable Object alarm, not a cron: the account's 5 free cron slots belong to other projects (do not touch them).
 - Light scoreboard every minute for score, goals, red cards, KO/HT/FT.
 - The heavy summary (~430 KB) is fetched only when needed: lineups ~1h before KO, after a goal (assist text), at HT/FT, and every 2-3 min for key moments.
 - Non-live posts (morning fixtures, nightly results, round summaries, top scorers) run on GitHub Actions (public repo).
@@ -57,6 +57,16 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Parse at most one summary per Worker run; give each league its own run.
 - Telegram allows about 20 messages per minute in one group.
 
+## How the Worker is built (details in REPORT_PHASE2.md)
+- `worker/src`: index.js (clock and self-calls), core.js (one league minute, one summary), engine.js (match logic, no I/O), format.js (all message texts), espn.js, store.js (D1 and delivery), telegram.js (blocked unless DRY_RUN is exactly "false").
+- League and summary runs are separate self-calls through the `SELF` service binding; each gets its own 10 ms CPU (tested).
+- Deploy with `npm run deploy` in `worker/`. It runs all tests first. Never deploy past a failed test.
+- Every post and edit claims a UNIQUE `event_key` in posted_events before it is sent. Never bypass this.
+- `scripts/start_clock.js` starts the clock if it stops. `scripts/d1.js "SQL"` queries the live database. `scripts/tail_stats.js` shows CPU from a saved tail.
+- ESPN goal clocks are capped at 45'/90' in stoppage time, so also compare the displayed minute.
+
 ## Progress
-- Phase 1 (setup + read-only checks): DONE 2026-12-12. All 6 tokens valid, all bots are admins, IDs saved in `.env`, ESPN checks done, probe script written but not yet run.
-- Waiting on the owner: give the bots "Manage Topics", and turn off member permissions in the group. Re-check with `node scripts/check_telegram.js`.
+- Phase 1 (setup + read-only checks): DONE 2026-12-12.
+- Phase 2 (topics, D1, live Worker): DONE 2026-12-12, deployed with DRY_RUN on. Topics created, guide pinned, 53 matches replayed correctly.
+- NEXT: the owner reviews dry_run_log from real matches. Do NOT turn DRY_RUN off before they say so. Also measure CPU during live matches with several games.
+- Not built yet: General topic posts, live board, tables, GitHub Actions posts.

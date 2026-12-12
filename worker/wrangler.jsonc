@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "football-live",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // No public URL: only the Clock and the Worker's own calls can start it.
+  "workers_dev": false,
+  "preview_urls": false,
+  // The account's 5 free cron slots are used by other projects, so a Durable Object alarm ticks every minute instead.
+  // It is started once with: node scripts/start_clock.js
+  "durable_objects": { "bindings": [{ "name": "CLOCK", "class_name": "Clock" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }],
+  "vars": {
+    // Anything other than exactly "false" means dry run: nothing is sent to Telegram.
+    "DRY_RUN": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "football_live",
+      "database_id": "38cb1860-145b-4c8a-b441-6f5bd7e42b89",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // The Worker calls itself, so each league and each summary gets its own run and its own 10 ms of CPU.
+  "services": [
+    { "binding": "SELF", "service": "football-live", "entrypoint": "Runner" }
+  ],
+  "observability": { "enabled": true }
+}

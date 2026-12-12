@@ -1,0 +1,25 @@
+{
+  "leagues": {
+    "eng.1": {
+      "main": 8,
+      "live": 9
+    },
+    "esp.1": {
+      "main": 10,
+      "live": 11
+    },
+    "ita.1": {
+      "main": 12,
+      "live": 13
+    },
+    "ger.1": {
+      "main": 14,
+      "live": 15
+    },
+    "fra.1": {
+      "main": 16,
+      "live": 17
+    }
+  },
+  "guide_message_id": 30
+}
