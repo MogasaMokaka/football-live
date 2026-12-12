@@ -23,7 +23,7 @@ export async function status(env, usage, now) {
   const from = dayStart(now);
   const [paused, games, sent, errors, waiting] = await env.DB.batch([
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
-    env.DB.prepare(`SELECT league, home, away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${marks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...LEAGUES, now - 5 * 3600, now + 36 * 3600),
+    env.DB.prepare(`SELECT league, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${marks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...LEAGUES, now - 5 * 3600, now + 36 * 3600),
     env.DB.prepare('SELECT action, count(*) AS c FROM sent_log WHERE time>=? GROUP BY action').bind(new Date(from * 1000).toISOString()),
     env.DB.prepare('SELECT league, text, count, last_at FROM errors WHERE last_at>=? ORDER BY last_at DESC LIMIT 5').bind(from),
     env.DB.prepare(`SELECT count(*) AS c FROM posted_events WHERE league IN (${marks}) AND status='queued'`).bind(...LEAGUES),
@@ -49,7 +49,7 @@ export async function firstReport(env, eventId, usage, now) {
   const won = await env.DB.prepare("DELETE FROM settings WHERE key='report:first' AND value=? RETURNING key").bind(eventId).all();
   if (!won.results.length) return;
   const [match, kinds, bad, errors] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM matches WHERE event_id=?').bind(eventId),
+    env.DB.prepare('SELECT status, home_score, away_score, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away FROM matches WHERE event_id=?').bind(eventId),
     env.DB.prepare("SELECT kind, count(*) AS c FROM posted_events WHERE event_id=? AND status='sent' GROUP BY kind ORDER BY min(id)").bind(eventId),
     env.DB.prepare("SELECT status, count(*) AS c FROM posted_events WHERE event_id=? AND status NOT IN ('sent','merged') GROUP BY status").bind(eventId),
     env.DB.prepare('SELECT league, text, count, last_at FROM errors WHERE last_at>=? ORDER BY last_at DESC LIMIT 8').bind(now - 4 * 3600),

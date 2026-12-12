@@ -25,6 +25,7 @@ export class Runner extends WorkerEntrypoint {
 // and one alarm cannot overlap the next.
 export class Clock extends DurableObject {
   async start() {
+    await this.ctx.storage.delete('wake'); // also makes every league look at the database again
     const had = await this.ctx.storage.getAlarm();
     if (!had) await this.ctx.storage.setAlarm(nextMinute());
     return { alreadyRunning: !!had, next: new Date(await this.ctx.storage.getAlarm()).toISOString() };
@@ -48,14 +49,20 @@ export class Clock extends DurableObject {
     await this.ctx.storage.put('usage', { day, r: u.r + r, w: u.w + w, espn: { ...u.espn, ...espn } });
   }
   async tick() {
-    const runs = await Promise.allSettled(LEAGUES.map((l) => this.env.SELF.league(l)));
+    // Leagues with nothing on are not run at all: their next start time is remembered here, so they cost no D1 reads.
+    const wake = (await this.ctx.storage.get('wake')) || {}, now = seconds();
+    const due = LEAGUES.filter((l) => !(wake[l] > now));
+    if (!due.length) return;
+    const runs = await Promise.allSettled(due.map((l) => this.env.SELF.league(l)));
     let r = 0, w = 0;
     const espn = {}, failed = [];
     for (const [i, x] of runs.entries()) {
-      if (x.status === 'rejected') { failed.push([LEAGUES[i], x.reason]); continue; }
+      if (x.status === 'rejected') { failed.push([due[i], x.reason]); delete wake[due[i]]; continue; }
       r += x.value.usage.r; w += x.value.usage.w;
-      if (x.value.espn) espn[LEAGUES[i]] = x.value.espn;
+      if (x.value.espn) espn[due[i]] = x.value.espn;
+      if (x.value.wake) wake[due[i]] = x.value.wake; else delete wake[due[i]];
     }
+    await this.ctx.storage.put('wake', wake);
     await this.record(r, w, espn);
     for (const [l, e] of failed) await alert(this.env, l, `run failed: ${e?.message || e}`, seconds());
   }

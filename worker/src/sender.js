@@ -1,6 +1,7 @@
 // Sends one league's queue with that league's bot, a few messages per run. The Sender alarm in index.js calls it
 // again after the number of seconds it returns, so every run has its own limits.
 import { call } from './telegram.js';
+import { joinMoments } from './format.js';
 import { alert, PAUSED, threads } from './store.js';
 
 const CAP = [18, 18, 18, 15, 15, 12];  // messages per 60 s by priority; the last slots are kept free for goals and red cards
@@ -49,7 +50,8 @@ export async function flush(env, league, io) {
   for (const x of items.filter((i) => i.kind === 'moments')) {
     if (start - x.posted_at > MOMENT_LIFE) { drop(x, 'dropped'); continue; }
     const first = perMatch.get(x.event_id);
-    if (first && first.text.length + x.text.length < MAX_TEXT) { first.text += '\n' + x.text; first.joined = true; drop(x, 'merged'); } else perMatch.set(x.event_id, x);
+    // A different priority means half-time or full-time stands between them.
+    if (first && first.prio === x.prio && first.text.length + x.text.length < MAX_TEXT) { first.text = joinMoments(first.text, x.text); drop(x, 'merged'); } else perMatch.set(x.event_id, x);
   }
   // Merged rows disappear from the queue, so the text they were merged into must be saved in the same step.
   const changed = items.filter((x) => !x.gone && x.text !== JSON.parse(x.payload).text);
@@ -89,7 +91,7 @@ export async function flush(env, league, io) {
     save = [];
     if (!res.at(-1).results.length) { next = null; break; } // paused
 
-    const body = { chat_id: env.TG_GROUP_ID, ...(x.rich ? { rich_message: { html: x.text } } : { text: x.text, link_preview_options: { is_disabled: true } }) };
+    const body = { chat_id: env.TG_GROUP_ID, ...(x.rich ? { rich_message: { html: x.text } } : { text: x.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } }) };
     const targetId = x.target_id || sentIds.get(x.target);
     let method = x.rich ? 'sendRichMessage' : 'sendMessage';
     if (x.action === 'edit') { method = 'editMessageText'; body.message_id = targetId; } else {
@@ -106,6 +108,8 @@ export async function flush(env, league, io) {
         env.DB.prepare('INSERT INTO sent_log (time, league, thread, kind, action, event_key, text, message_id) VALUES (?,?,?,?,?,?,?,?)')
           .bind(new Date(claimedAt * 1000).toISOString(), league, `${x.topic} (${thread[x.topic]})`, x.kind, x.action, x.key, x.text, id ?? null),
       );
+    } else if (r.retry && !r.wait && x.kind === 'moments' && x.prio < 5) {
+      save.push(mark([x.key], 'dropped')); // a later try would come after the half-time or full-time message
     } else if (r.retry) {
       // Back in the queue, unless paused meanwhile. A 429 also stops this bot for as long as Telegram asks.
       save.push(env.DB.prepare(`UPDATE posted_events SET status=CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END WHERE event_key=?`).bind(x.key));

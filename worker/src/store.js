@@ -25,14 +25,18 @@ export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND val
 // Claims every event key and saves the match in one transaction. Returns how many messages are now waiting.
 export async function commit(env, m, before, baseOps, now) {
   const ops = withMirrors(baseOps), dry = isDry(env);
+  // Key moments waiting when a half ends move up to the same priority, so they go out just before HT or FT.
+  const ends = ops.some((o) => o.kind === 'halftime' || o.kind === 'fulltime');
+  const prio = (o) => (ends && o.kind === 'moments' ? PRIO.halftime : PRIO[o.kind] ?? 9);
   const stmts = ops.map((o) => env.DB.prepare(
     `INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at, prio, target)
      VALUES (?,?,?,?,?, ${dry ? "'dry'" : `CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END`}, ?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key`,
-  ).bind(o.key, m.event_id, m.league, o.kind, o.topic, dry ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, PRIO[o.kind] ?? 9, o.target || null));
+  ).bind(o.key, m.event_id, m.league, o.kind, o.topic, dry ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, prio(o), o.target || null));
   if (snapshot(m) !== before) {
     stmts.push(env.DB.prepare('UPDATE matches SET status=?, kickoff_utc=?, home_score=?, away_score=?, clock=?, state=?, updated_at=? WHERE event_id=?')
       .bind(m.status, m.kickoff_utc, m.home_score, m.away_score, m.clock, JSON.stringify(m.state), now, m.event_id));
   }
+  if (ends && !dry) stmts.push(env.DB.prepare("UPDATE posted_events SET prio=? WHERE event_id=? AND kind='moments' AND status='queued'").bind(PRIO.halftime, m.event_id));
   if (!stmts.length) return 0;
   const res = await env.DB.batch(stmts);
   const won = ops.filter((_, i) => res[i].results.length);

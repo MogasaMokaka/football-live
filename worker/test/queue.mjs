@@ -22,8 +22,8 @@ const post = (kind, key, text = key, o = {}) => ({ kind, action: 'post', key, te
 await test('busy afternoon: goals first, never over 18 a minute, nothing but moments joined', async () => {
   const q = setup();
   for (let m = 1; m <= 5; m++) {
-    await q.add(`m${m}`, [post('moments', `m${m}:km:1`, `🎙 m${m} a`, { topic: 'live' }), post('lineup', `m${m}:lineup`), post('halftime', `m${m}:ht`)]);
-    await q.add(`m${m}`, [post('moments', `m${m}:km:2`, `🎙 m${m} b`, { topic: 'live' }), post('goal', `m${m}:goal:1`), post('red', `m${m}:red:1`)]);
+    await q.add(`m${m}`, [post('moments', `m${m}:km:1`, `🎙 m${m} 0–0\n1' a`, { topic: 'live' }), post('lineup', `m${m}:lineup`), post('kickoff', `m${m}:ht`)]);
+    await q.add(`m${m}`, [post('moments', `m${m}:km:2`, `🎙 m${m} 1–0\n2' b`, { topic: 'live' }), post('goal', `m${m}:goal:1`), post('red', `m${m}:red:1`)]);
   }
   for (let i = 0; i < 6; i++) { const t = now; await q.go(); await q.go(); now = Math.max(now, t + 60); }
   const calls = q.telegram.calls;
@@ -34,8 +34,8 @@ await test('busy afternoon: goals first, never over 18 a minute, nothing but mom
   assert.ok(big < other, 'something went before a goal');
   const order = calls.map((c) => (/goal|red/.test(c.text) ? 0 : /ht/.test(c.text) ? 2 : /lineup/.test(c.text) ? 3 : 5));
   assert.deepEqual(order, [...order].sort());
-  assert.deepEqual(calls.filter((c) => c.text.includes('🎙')).map((c) => c.text), [1, 2, 3, 4, 5].map((m) => `🎙 m${m} a\n🎙 m${m} b`));
-  assert.equal(calls.length, 10 + 10 + 10 + 5 + 5); // goals, reds and half-times twice, line-ups and joined moments once
+  assert.deepEqual(calls.filter((c) => c.text.includes('🎙')).map((c) => c.text), [1, 2, 3, 4, 5].map((m) => `🎙 m${m} 1–0\n1' a\n2' b`));
+  assert.equal(calls.length, 10 + 10 + 10 + 5 + 5); // goals, reds and kick-offs twice, line-ups and joined moments once
 });
 await test('a goal arriving while key moments fill the queue goes out at once', async () => {
   const q = setup();
@@ -76,6 +76,23 @@ await test('same error: owner alerted at most once per 30 minutes', async () => 
   assert.equal(sent(), 2);
   await alert(q.env, 'eng.1', 'another problem', Math.floor(now)); assert.equal(sent(), 3);
   now += 120; await alert(q.env, 'eng.1', 'ESPN HTTP 503 try 99', Math.floor(now)); assert.equal(sent(), 4);
+});
+
+await test('half-time waits for the key moments of its match, and only those', async () => {
+  const q = setup(), km = (ev, i, text) => post('moments', `${ev}:km:${i}`, text, { topic: 'live' });
+  await q.add('b', [km('b', 1, "🎙 b 0–0\n30' x")]);
+  await q.add('a', [km('a', 1, "🎙 a 0–0\n43' x")]);
+  await q.add('a', [km('a', 2, "🎙 a 0–0\n45'+2' y"), post('halftime', 'a:ht', 'HT')]);
+  await q.add('a', [km('a', 3, "🎙 a 0–0\n47' z")]);
+  await q.go();
+  assert.deepEqual(q.telegram.calls.map((c) => c.text), ["🎙 a 0–0\n43' x\n45'+2' y", 'HT', 'HT', "🎙 b 0–0\n30' x", "🎙 a 0–0\n47' z"]);
+});
+await test('key moments Telegram refuses just before full-time are dropped, not sent after it', async () => {
+  let n = 0;
+  const q = setup({ refuse: (m, b) => (b.text.includes('🎙') && ++n === 1 ? { ok: false, error_code: 500, description: 'Internal' } : null) });
+  await q.add('a', [post('moments', 'a:km:1', "🎙 a 0–0\n90' x", { topic: 'live' }), post('fulltime', 'a:ft', 'FT')]);
+  await q.go(); now += 120; await q.go();
+  assert.deepEqual(q.telegram.calls.map((c) => c.text), ['FT', 'FT']);
 });
 
 const update = (o = {}, secret = 's3cret', path = '/telegram') => new Request('https://x.dev' + path, {

@@ -1,6 +1,8 @@
 // Awkward situations, run through the real code with ESPN faked. Usage: node test/edge.mjs
 import assert from 'node:assert/strict';
-import { finalTexts, replay } from './replay.mjs';
+import { pickSummaries } from '../src/engine.js';
+import { runLeague } from '../src/core.js';
+import { fakeD1, finalTexts, orderProblems, replay } from './replay.mjs';
 const dry = (r, k) => r.log.filter((x) => !x.event_key.endsWith('@live') && r.posted.find((p) => p.event_key === x.event_key)?.kind === k);
 const live = (r, k) => r.log.filter((x) => x.event_key.endsWith('@live') && r.posted.find((p) => p.event_key === x.event_key)?.kind === k);
 const scoring = (e) => e.competitions[0].details.filter((d) => d.scoringPlay);
@@ -87,14 +89,71 @@ await test('pause from 20 to 70 minutes: events skipped, never sent late, no dou
   } });
   assert.equal(atPause, atResume);
   const texts = r.telegram.calls.map((c) => c.text);
-  assert.ok(!texts.some((t) => /29' |67' |Half-time:/.test(t) && !t.includes('🏁')), 'something from the pause came out');
+  assert.ok(!texts.some((t) => /^29' |^67' |⏸ Half-time:/m.test(t) && !t.includes('🏁')), 'something from the pause came out');
   assert.equal(r.posted.filter((p) => p.kind === 'goal' && p.status === 'sent').length, 4);
   assert.equal(r.posted.filter((p) => p.kind === 'goal_off' && p.status === 'sent').length, 4);
-  assert.match(texts.at(-1), /0–2 Hull City/);
+  assert.match(texts.at(-1), /0–2 Hull/);
   assert.equal(JSON.parse(r.result.goals).length, 2);
 });
 await test('first match report: once, privately, after full time', async () => {
   const r = await replay(...ID, { live: true, report: true });
   const reports = r.telegram.owner.filter((x) => x.startsWith('📋'));
   assert.equal(reports.length, 1); assert.match(reports[0], /Chelsea 3–0 Liverpool[\s\S]*Errors: none/);
+});
+
+const liveShown = (r) => { const t = r.telegram.shown.get(r.posted.find((p) => p.kind === 'kickoff' && p.event_key.endsWith('@live')).telegram_message_id).thread; return [...r.telegram.shown.values()].filter((x) => x.thread === t); };
+await test('ESPN details missing at half-time and full-time: posted after 2 minutes anyway, nothing from the half after it', async () => {
+  const id = ['eng.1', '401879216'];
+  let k; const real = globalThis.Response;
+  for (const which of ['ht', 'ft']) {
+    let now, broken = 0;
+    const p = replay(...id, { live: true, onMinute: (env, n, marks) => {
+      now = n; k = marks;
+      if (n - marks.ko < -5000) { const f = globalThis.fetch; if (!f.wrapped) { globalThis.fetch = async (u, i) => { if (u.includes('/summary') && now >= k[which] - 60 && now < k[which] + 240) { broken++; return new real('', { status: 503 }); } return f(u, i); }; globalThis.fetch.wrapped = 1; } }
+    } });
+    const r = await p;
+    assert.ok(broken > 0);
+    const kind = which === 'ht' ? 'halftime' : 'fulltime', row = r.sent.find((x) => x.kind === kind);
+    const late = Date.parse(row.time) / 1000 - k[which];
+    assert.ok(late >= 100 && late <= 200, `${kind} after ${late} s`);
+    assert.equal(r.sent.filter((x) => x.kind === kind).length, 2);
+    assert.ok(!row.text.includes('Possession'));
+    assert.ok(r.telegram.shown.get(row.message_id).text.includes('Possession'), 'stats added by edit');
+    assert.deepEqual(orderProblems(liveShown(r)), []);
+  }
+});
+await test('VAR card upgrade is part of the red card message, not a separate later line', async () => {
+  const r = await replay('esp.1', '401882785', { live: true });
+  const red = liveShown(r).filter((x) => x.text.includes('RED CARD'));
+  assert.equal(red.length, 1);
+  assert.match(red[0].text, /33' Aurélien Tchouaméni \(Real Madrid\)\n🖥 Upgraded to red after a VAR review/);
+  assert.ok(!liveShown(r).some((x) => /card upgraded/.test(x.text)));
+});
+await test('goal message: team, bold score, scorer, assist line added by edit', async () => {
+  const r = await replay('esp.1', '401882785');
+  const first = "<b>⚽ GOAL! Athletic</b>\nAthletic <b>1</b>–0 Real Madrid\n51' Aymeric Laporte";
+  assert.equal(dry(r, 'goal')[0].text, first);
+  assert.equal(dry(r, 'goal_edit')[0].text, first + ' (header)\n🅰️ Álex Berenguer');
+  assert.equal(dry(r, 'kickoff')[0].text, '🟢 KICK-OFF | Athletic vs Real Madrid · San Mamés');
+});
+await test('idle league: says when it is next needed, and is needed again in time for the line-ups', async () => {
+  const env = { DB: fakeD1(), DRY_RUN: 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };
+  const now = 1_800_000_000, ko = now + 5 * 3600;
+  env.DB.raw.prepare("INSERT INTO matches (event_id, league, home, away, kickoff_utc, updated_at) VALUES ('1','eng.1','A','B',?,0)").run(ko);
+  for (const d of [0, 1]) env.DB.raw.prepare('INSERT INTO settings VALUES (?,?)').run(`fixtures:eng.1:${d}`, String(now - 60));
+  const none = async () => { throw new Error('no calls expected'); };
+  globalThis.fetch = none;
+  const r = await runLeague(env, 'eng.1', now, { summary: none, kick: none, report: none });
+  assert.equal(r.state, 'idle'); assert.equal(r.wake, ko - 75 * 60);
+  env.DB.raw.prepare('DELETE FROM matches').run();
+  assert.equal((await runLeague(env, 'eng.1', now, {})).wake, now - 60 + 6 * 3600);
+  env.DB.raw.prepare("INSERT INTO posted_events (event_key, league, kind, status, posted_at) VALUES ('x','eng.1','goal','queued',?)").run(now);
+  assert.equal((await runLeague(env, 'eng.1', now, { kick: async () => {} })).wake, undefined);
+});
+await test('several matches at half-time in one minute: up to 3 get their details at once, before anything else', async () => {
+  const m = (id, status, state) => ({ event_id: id, status, state });
+  const list = [m('goal', 'live', { hot: 3, due: 5 }), m('a', 'ht', { htWait: 9, due: 9 }), m('b', 'ft', { ftWait: 9, due: 9 }), m('c', 'ht', { htWait: 9, due: 9 }), m('d', 'ht', { htWait: 9, due: 9 })];
+  assert.equal(pickSummaries(list, 10).length, 3);
+  assert.ok(pickSummaries(list, 10).every((x) => x.event_id !== 'goal'));
+  assert.deepEqual(pickSummaries(list.slice(0, 1), 10).map((x) => x.event_id), ['goal']);
 });

@@ -38,7 +38,8 @@ export function parseBoard(json) {
       id: e.id, kickoff: Math.floor(Date.parse(e.date) / 1000),
       name: e.status.type.name, state: e.status.type.state,
       clock: e.status.clock || 0, display: e.status.displayClock || '',
-      home: home.team.displayName, away: away.team.displayName,
+      home: home.team.displayName, away: away.team.displayName, venue: c.venue?.fullName || null,
+      homeShort: home.team.shortDisplayName || null, awayShort: away.team.shortDisplayName || null,
       homeCode: home.team.abbreviation, awayCode: away.team.abbreviation, homeId: home.team.id, awayId: away.team.id,
       homeScore: Number(home.score) || 0, awayScore: Number(away.score) || 0, details,
     };
@@ -62,7 +63,7 @@ export function parseSummary(json) {
     seen.add(x.play.id);
     plays.push({
       id: x.play.id, type: x.play.type?.text || '', t: byName(x.play.team?.displayName),
-      v: x.play.clock?.value ?? x.time?.value ?? 0, d: x.time?.displayValue || '', people: who(x.play), text: x.text || '',
+      v: x.play.clock?.value ?? x.time?.value ?? 0, d: x.time?.displayValue || '', p: x.play.period?.number ?? 0, people: who(x.play), text: x.text || '',
     });
   }
   const rosters = {};

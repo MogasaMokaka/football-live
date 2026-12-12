@@ -35,10 +35,12 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Tables: matches, posted_events (with Telegram message IDs), results (also read by the owner's separate prediction-model project), settings (topic IDs, pinned IDs).
 
 ### Messages
-- Always name the match and minute, e.g. "🎙 Arsenal 1–0 Chelsea | 73' ...".
-- Full team names; short codes only if a message gets too long.
-- Telegram rich messages (headings, boxes, expandable sections) for lineups/FT/daily posts; goal alerts short and plain.
-- VAR ruled-out goal = reply to the original goal message + edit the original. Scorer corrections = edit.
+- Always name the match. Every event shows its minute, except kick-off and half-time.
+- Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. `results` keeps the full names.
+- Telegram rich messages for lineups, HT, FT and daily posts. Goal alerts are ordinary messages so the notification shows everything: "⚽ GOAL! <team>", score with the scoring side bold, minute and scorer, then "🅰️ <assist>" by edit.
+- Key moments: one bold match header per message, then one line per moment starting with the minute. Icons: 🧤 save, 😮 near miss, 🥅 woodwork, 🔄 sub (⬆️ in ⬇️ out), 🟨 booking, 🚑 injury.
+- VAR ruled-out goal = reply "🚫 NO GOAL!" + original edited to strikethrough and "❌ Ruled out by VAR". Scorer corrections = edit.
+- Nothing from a half is posted after that half's HT/FT message.
 - No duplicate posts ever. No prediction picks in this group.
 
 ### Free limits
@@ -69,11 +71,16 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - The General bot has a webhook, so getUpdates does not work. `scripts/setup_webhook.js` sets it again; `scripts/test_webhook.js` tests it.
 - `scripts/replay_show.js` replays finished matches into the group with the Worker's own code and an in-memory database (rehearsal unless `--live`). `scripts/replay_cleanup.js --live` deletes what it posted (IDs in `data/replay_log.jsonl`). Run neither during matches.
 - `scripts/test_queue_live.js` posts real test messages in the group and deletes them. Do not run it during matches.
-- ESPN goal clocks are capped at 45'/90' in stoppage time, so also compare the displayed minute.
+- ESPN goal clocks are capped at 45'/90' in stoppage time, so sort with `order()` in format.js, which uses the displayed minute. Half-time subs are shown as 45' with period 2; we show 46'.
+- HT and FT wait for that minute's summary (`htWait`/`ftWait`), so the half's last key moments go first. If ESPN fails, they are posted after about 2 minutes without stats, and the stats are added by edit. Up to 3 such summaries run at once per league.
+- A VAR card upgrade is written into the red card message (edit), never posted after it.
+- All ordinary messages use parse_mode HTML, so every name must go through `esc()`.
+- Idle leagues are not run: the Clock object keeps a `wake` time per league. After changing matches or fixture settings by hand, run `scripts/start_clock.js`, which clears it.
 
 ## Progress
 - Phase 1 (setup + read-only checks): DONE 2026-12-12.
 - Phase 2 (topics, D1, live Worker): DONE 2026-12-12.
 - Phase 3 (go live): DONE 2026-12-12. LIVE, DRY_RUN is "false". Mirrored topics, owner commands, sending queue, private alerts. Details in REPORT_PHASE3.md.
+- Phase 3.6 (message improvements, idle reads): DONE 2026-12-12. Details in REPORT_PHASE3_6.md.
 - NEXT: check the first match report and `sent_log` after the first matches, and measure CPU with several live matches.
 - Not built yet: General topic posts, live board, tables, GitHub Actions posts.

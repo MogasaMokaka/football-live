@@ -1,6 +1,6 @@
 // One league's minute, and one match's summary. Each is called as its own Worker run.
 import { espnDay, fetchBoard, fetchSummary } from './espn.js';
-import { applyBoard, applySummary, makeResult, pickSummary, reserve } from './engine.js';
+import { applyBoard, applySummary, makeResult, pickSummaries, reserve } from './engine.js';
 import { alert, commit, load, meter, snapshot } from './store.js';
 
 export const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
@@ -11,9 +11,8 @@ export async function runLeague(rawEnv, league, now, calls) {
   const env = meter(rawEnv);
   const out = { state: 'idle', live: 0, espn: null, usage: env.usage };
   try {
-    const [active, cfg, waiting] = await env.DB.batch([
+    const [active, waiting] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM matches WHERE league=? AND status IN ('pre','live','ht','ft') AND kickoff_utc BETWEEN ? AND ?").bind(league, now - 5 * 3600, now + 75 * 60),
-      env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?, ?, 'report:first')").bind(`fixtures:${league}:0`, `fixtures:${league}:1`),
       env.DB.prepare("SELECT 1 FROM posted_events WHERE league=? AND status IN ('queued','sending') LIMIT 1").bind(league),
     ]);
     let problem = null;
@@ -24,8 +23,10 @@ export async function runLeague(rawEnv, league, now, calls) {
     if (!active.results.length) {
       await kick(queued);
       if (problem) await alert(env, league, problem.message, now);
-      out.state = await refreshFixtures(env, league, cfg.results, now);
-      if (out.state === 'fixtures') out.espn = now;
+      const { state, wake } = await refreshFixtures(env, league, now);
+      out.state = state;
+      if (state === 'fixtures') out.espn = now;
+      else if (!queued) out.wake = wake; // nothing to do until then, so the clock skips this league
       return out;
     }
     out.state = 'active';
@@ -46,8 +47,8 @@ export async function runLeague(rawEnv, league, now, calls) {
       } catch (e) { problem = e; }
     }
     out.live = matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
-    const pick = problem ? null : pickSummary(matches, now);
-    if (pick) reserve(pick, now);
+    const picks = problem ? [] : pickSummaries(matches, now);
+    for (const m of picks) reserve(m, now);
     // Everything is saved and the urgent messages are sent before the heavy summary starts.
     for (const m of matches) {
       let result = null;
@@ -56,16 +57,20 @@ export async function runLeague(rawEnv, league, now, calls) {
       if (result) await saveResult(env, m, result, now);
     }
     await kick(queued);
-    if (pick && pick.status !== 'done') {
+    let more = 0;
+    await Promise.all(picks.filter((m) => m.status !== 'done').map(async (m) => {
       try {
-        const r = await calls.summary(pick.event_id);
-        out.espn = now; env.usage.r += r.r; env.usage.w += r.w;
-        await kick(r.queued);
-      } catch (e) { problem ??= new Error(`summary ${pick.event_id}: ${e.message}`); }
+        const r = await calls.summary(m.event_id);
+        out.espn = now; env.usage.r += r.r; env.usage.w += r.w; more += r.queued;
+      } catch (e) { problem ??= new Error(`summary ${m.event_id}: ${e.message}`); }
+    }));
+    await kick(more);
+    const over = matches.filter((m) => m.status === 'off' || (m.state.ftAt && now - m.state.ftAt >= 600));
+    if (over.length) {
+      const report = await env.DB.prepare("SELECT value FROM settings WHERE key='report:first'").first();
+      const ended = report && over.find((m) => m.event_id === report.value);
+      if (ended) await calls.report(ended.event_id);
     }
-    const reportFor = cfg.results.find((r) => r.key === 'report:first')?.value;
-    const ended = reportFor && matches.find((m) => m.event_id === reportFor && (m.status === 'off' || (m.state.ftAt && now - m.state.ftAt >= 600)));
-    if (ended) await calls.report(ended.event_id);
     if (problem) { out.state = 'error'; await alert(env, league, problem.message, now); }
   } catch (e) {
     out.state = 'error';
@@ -98,17 +103,24 @@ async function saveResult(env, m, r, now) {
 }
 
 // Fixture lists for today and tomorrow, each refreshed every 6 hours and only while the league is idle.
-async function refreshFixtures(env, league, saved, now) {
-  const age = Object.fromEntries(saved.map((r) => [r.key, Number(r.value)]));
-  const day = [0, 1].find((d) => now - (age[`fixtures:${league}:${d}`] || 0) >= FIXTURE_AGE);
-  if (day === undefined) return 'idle';
+// When both are fresh, returns when the league next needs a run: shortly before its next match, or for the next refresh.
+async function refreshFixtures(env, league, now) {
+  const keys = [0, 1].map((d) => `fixtures:${league}:${d}`);
+  const [saved, next] = await env.DB.batch([
+    env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)').bind(...keys),
+    env.DB.prepare("SELECT kickoff_utc AS t FROM matches WHERE league=? AND status='pre' AND kickoff_utc>? ORDER BY kickoff_utc LIMIT 1").bind(league, now),
+  ]);
+  const age = keys.map((k) => Number(saved.results.find((r) => r.key === k)?.value || 0));
+  const day = [0, 1].find((d) => now - age[d] >= FIXTURE_AGE);
+  if (day === undefined) return { state: 'idle', wake: Math.min(age[0] + FIXTURE_AGE, age[1] + FIXTURE_AGE, (next.results[0]?.t ?? Infinity) - 75 * 60) };
   const list = await fetchBoard(league, espnDay(now + day * 86400));
   const stmts = list.filter((e) => e.state !== 'post' || /POSTPONED|CANCEL/.test(e.name)).map((e) => env.DB.prepare(
-    `INSERT INTO matches (event_id, league, home, away, home_code, away_code, home_id, away_id, kickoff_utc, status, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT (event_id) DO UPDATE SET kickoff_utc=excluded.kickoff_utc, status=excluded.status, updated_at=excluded.updated_at
-     WHERE matches.status IN ('pre','off') AND (matches.kickoff_utc IS NOT excluded.kickoff_utc OR matches.status IS NOT excluded.status)`,
-  ).bind(e.id, league, e.home, e.away, e.homeCode, e.awayCode, e.homeId, e.awayId, e.kickoff, e.state === 'post' ? 'off' : 'pre', now));
+    `INSERT INTO matches (event_id, league, home, away, home_code, away_code, home_id, away_id, home_short, away_short, venue, kickoff_utc, status, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT (event_id) DO UPDATE SET kickoff_utc=excluded.kickoff_utc, status=excluded.status, home_short=excluded.home_short, away_short=excluded.away_short, venue=excluded.venue, updated_at=excluded.updated_at
+     WHERE matches.status IN ('pre','off') AND (matches.kickoff_utc IS NOT excluded.kickoff_utc OR matches.status IS NOT excluded.status
+       OR matches.home_short IS NOT excluded.home_short OR matches.away_short IS NOT excluded.away_short OR matches.venue IS NOT excluded.venue)`,
+  ).bind(e.id, league, e.home, e.away, e.homeCode, e.awayCode, e.homeId, e.awayId, e.homeShort, e.awayShort, e.venue, e.kickoff, e.state === 'post' ? 'off' : 'pre', now));
   stmts.push(env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value').bind(`fixtures:${league}:${day}`, String(now)));
   await env.DB.batch(stmts);
-  return 'fixtures';
+  return { state: 'fixtures' };
 }

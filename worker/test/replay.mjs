@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { runLeague, runSummary } from '../src/core.js';
 import { flush } from '../src/sender.js';
 import { firstReport } from '../src/control.js';
+import { order } from '../src/format.js';
 
 const DIR = path.join(import.meta.dirname, '..', '..', 'data', 'samples');
 const read = (f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
@@ -138,6 +139,23 @@ export function finalTexts(rows) {
   return shown;
 }
 
+// Looks at one topic's messages in the order they arrived and lists anything out of place.
+export function orderProblems(messages) {
+  const bad = []; let ht = false, ft = false;
+  for (const { text } of messages) {
+    if (text.includes('⏸ Half-time')) ht = true;
+    if (text.includes('🏁 Full-time')) ft = true;
+    if (!text.includes('🎙')) continue;
+    const mins = text.split('\n').slice(1).map((l) => order({ d: l }));
+    if (!mins.length || text.split('🎙').length !== 2) bad.push('key moments without one header');
+    if (ft) bad.push('key moments after full-time');
+    if (ht && mins.some((x) => x <= 4598)) bad.push('first-half moments after half-time');
+    if (!ht && mins.some((x) => x > 4598)) bad.push('second-half moments before half-time');
+    if (mins.some((x, i) => x < mins[i - 1])) bad.push('key moments not in minute order');
+  }
+  return [...new Set(bad)];
+}
+
 const [a, b] = import.meta.main ? process.argv.slice(2) : [];
 if (a === 'all') {
   let bad = 0, most = 0, calls = 0;
@@ -156,7 +174,7 @@ if (a === 'all') {
     // Big events are posted twice: main topic and live topic.
     if (n('goal') !== 2 * (real.length + deleted)) issues.push(`goal posts ${n('goal')}/${2 * (real.length + deleted)}`);
     if (n('goal_off') !== 2 * deleted) issues.push(`ruled out ${n('goal_off')}/${2 * deleted}`);
-    for (const k of ['kickoff', 'halftime', 'fulltime', 'halftime_edit']) if (n(k) !== 2) issues.push(`${k} ${n(k)}`);
+    for (const k of ['kickoff', 'halftime', 'fulltime']) if (n(k) !== 2) issues.push(`${k} ${n(k)}`);
     if (n('lineup') !== 1) issues.push(`lineup ${n('lineup')}`);
     if (n('red') !== 2 * r.full.keyEvents.filter((k) => k.type.text === 'Red Card').length) issues.push('reds');
     if (r.match.status !== 'done') issues.push('status ' + r.match.status);
@@ -176,7 +194,15 @@ if (a === 'all') {
       }
     }
     for (const [k, m] of got) if (/:off/.test(k) && m.reply !== v.posted.find((p) => p.event_key === k.replace(':off', ''))?.telegram_message_id) issues.push(`${k} does not answer its goal`);
-    const lines = (list) => list.filter((x) => x.includes('🎙')).join('\n').split('\n').sort().join('\n');
+    const lines = (list) => list.filter((x) => x.includes('🎙')).flatMap((x) => x.split('\n').slice(1)).sort().join('\n');
+    const inLive = [...v.telegram.shown.values()].filter((x) => x.thread !== got.get(`${id}:lineup`)?.thread);
+    issues.push(...orderProblems(inLive), ...orderProblems(r.log.filter((x) => x.thread.startsWith('live') && x.action === 'post')));
+    const teams = r.match, shownAll = [...v.telegram.shown.values()].map((x) => x.text).join('\n');
+    for (const t of ['home', 'away']) if (teams[t] !== teams[`${t}_short`] && !teams[`${t}_short`].includes(teams[t]) && shownAll.replaceAll(teams.venue, '').includes(teams[t])) issues.push(`full name ${teams[t]} shown`);
+    if (r.result.home !== teams.home || /undefined|null|NaN/.test(shownAll)) issues.push('bad name or value');
+    if (![...got.values()].filter((x) => x.text.includes('⏸ Half-time')).every((x) => x.text.includes('Possession'))) issues.push('half-time without stats');
+    // Only tags Telegram knows, and no loose & or <.
+    if (/<(?!\/?(?:b|s|h3|h4|p|ul|li|table|tr|th|td|details|summary|blockquote|br)\b)|&(?!amp;|lt;|gt;)/.test(shownAll)) issues.push('text not escaped');
     if (lines(r.log.map((x) => x.text)) !== lines([...v.telegram.shown.values()].map((x) => x.text))) issues.push('key moments lost or repeated');
     if (v.telegram.refused) issues.push(`${v.telegram.refused} refused for speed`);
     if (v.errors.length) issues.push(v.errors[0]);
