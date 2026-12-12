@@ -77,4 +77,4 @@ Tables use fixed codes from `config/team_codes.json` for all 96 teams. A team th
 ## Health report and timer (12 December 2026, deployed 08:26 EAT)
 - **Health report:** private, 07:30 every day, about the day before from 03:00 to 03:00 (the day D1 counts): messages per bot, errors, CPU-limit stops, D1 use and busiest hour, delay of goals and red cards, GitHub runs.
 - The delay is measured from the time ESPN gives the event to our first message. CPU stops are counted from the error text; a sending run that was cut off is listed separately, because its reason is not visible to the bot.
-- **Timer:** the Worker starts the daily posts every 15 minutes once the secret `GH_DISPATCH_TOKEN` is stored. Three tries, then a private alert. GitHub's cron stays as the backup.
+- **Timer:** the Worker starts the daily posts every 15 minutes with the secret `GH_DISPATCH_TOKEN` (stored 08:38 EAT; first runs started by the Worker at 08:39 and 08:45). Three tries, then a private alert. GitHub's cron stays as the backup.
