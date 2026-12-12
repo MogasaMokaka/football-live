@@ -1,85 +1,69 @@
-// Database writes and message delivery. Rule: write only when something changed.
-import { call, isDry } from './telegram.js';
+// Saves matches and fills the sending queue. Rule: write only when something changed.
+import { isDry, tellOwner } from './telegram.js';
 
 export const load = (row) => ({ ...row, state: { n: 0, goals: [], reds: [], seen: [], ...JSON.parse(row.state || '{}') } });
 // The clock ticks every minute, so on its own it does not count as a change.
 export const snapshot = (m) => JSON.stringify([m.status, m.kickoff_utc, m.home_score, m.away_score, m.state]);
 
-// Claims every event key and saves the match in one transaction, then delivers only the keys it won.
-export async function commit(env, m, before, ops, now) {
+// Counts the D1 rows each run uses, because a Worker cannot read its own D1 usage.
+export function meter(env) {
+  const usage = { r: 0, w: 0 };
+  const add = (x) => { usage.r += x.meta?.rows_read || 0; usage.w += x.meta?.rows_written || 0; return x; };
+  const wrap = (s) => ({ raw: s, bind: (...a) => wrap(s.bind(...a)), all: async () => add(await s.all()), run: async () => add(await s.run()), first: async () => add(await s.all()).results[0] ?? null });
+  return { ...env, usage, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: async (l) => (await env.DB.batch(l.map((x) => x.raw))).map(add) } };
+}
+
+// Lower number = sent first.
+export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5 };
+const MIRRORED = new Set(['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']);
+// Big events go to both topics. Each copy has its own key and message ID, so edits and replies reach both.
+export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind)
+  ? [o, { ...o, topic: 'live', key: `${o.key}@live`, target: o.target && `${o.target}@live` }] : [o]));
+
+export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND value='1')";
+
+// Claims every event key and saves the match in one transaction. Returns how many messages are now waiting.
+export async function commit(env, m, before, baseOps, now) {
+  const ops = withMirrors(baseOps), dry = isDry(env);
   const stmts = ops.map((o) => env.DB.prepare(
-    'INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key',
-  ).bind(o.key, m.event_id, m.league, o.kind, o.topic, isDry(env) ? 'dry' : 'sending', null, now));
+    `INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at, prio, target)
+     VALUES (?,?,?,?,?, ${dry ? "'dry'" : `CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END`}, ?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key`,
+  ).bind(o.key, m.event_id, m.league, o.kind, o.topic, dry ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, PRIO[o.kind] ?? 9, o.target || null));
   if (snapshot(m) !== before) {
     stmts.push(env.DB.prepare('UPDATE matches SET status=?, kickoff_utc=?, home_score=?, away_score=?, clock=?, state=?, updated_at=? WHERE event_id=?')
       .bind(m.status, m.kickoff_utc, m.home_score, m.away_score, m.clock, JSON.stringify(m.state), now, m.event_id));
   }
-  if (!stmts.length) return;
+  if (!stmts.length) return 0;
   const res = await env.DB.batch(stmts);
   const won = ops.filter((_, i) => res[i].results.length);
-  if (won.length) await deliver(env, m.league, won, now);
+  if (dry && won.length) await logDry(env, m.league, won, now);
+  return dry ? 0 : won.length;
 }
 
-async function deliver(env, league, ops, now) {
+export async function threads(env, league) {
   const t = await env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)').bind(`topic:${league}:main`, `topic:${league}:live`).all();
-  const thread = Object.fromEntries(t.results.map((r) => [r.key.split(':')[2], Number(r.value)]));
-  if (isDry(env)) {
-    const time = new Date(now * 1000).toISOString();
-    for (const o of ops) console.log(`[DRY ${league} -> ${o.topic}/${thread[o.topic]}] ${o.action}: ${o.text}`);
-    await env.DB.batch(ops.map((o) => env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, target, text) VALUES (?,?,?,?,?,?,?)')
-      .bind(time, league, `${o.topic} (${thread[o.topic]})`, o.action, o.key, o.target || null, o.text)));
-    return;
-  }
-  for (const o of ops) await send(env, league, o, thread[o.topic]);
+  return Object.fromEntries(t.results.map((r) => [r.key.split(':')[2], Number(r.value)]));
+}
+async function logDry(env, league, ops, now) {
+  const thread = await threads(env, league), time = new Date(now * 1000).toISOString();
+  for (const o of ops) console.log(`[DRY ${league} -> ${o.topic}/${thread[o.topic]}] ${o.action}: ${o.text}`);
+  await env.DB.batch(ops.map((o) => env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, target, text) VALUES (?,?,?,?,?,?,?)')
+    .bind(time, league, `${o.topic} (${thread[o.topic]})`, o.action, o.key, o.target || null, o.text)));
 }
 
-async function send(env, league, o, thread) {
-  const body = { chat_id: env.TG_GROUP_ID, ...(o.rich ? { rich_message: { html: o.text } } : { text: o.text, link_preview_options: { is_disabled: true } }) };
-  let method = o.rich ? 'sendRichMessage' : 'sendMessage';
-  if (o.target) {
-    const orig = await env.DB.prepare('SELECT telegram_message_id AS id, status, payload FROM posted_events WHERE event_key=?').bind(o.target).first();
-    if (o.action === 'edit') {
-      if (!orig?.id) {
-        // The original is still waiting to be resent: correct the waiting text instead.
-        if (orig?.status === 'retry') await env.DB.prepare('UPDATE posted_events SET payload=? WHERE event_key=?').bind(JSON.stringify({ ...JSON.parse(orig.payload), text: o.text }), o.target).run();
-        await env.DB.prepare("UPDATE posted_events SET status='failed' WHERE event_key=?").bind(o.key).run();
-        return;
-      }
-      method = 'editMessageText';
-      body.message_id = orig.id;
-    } else if (orig?.id) body.reply_parameters = { message_id: orig.id, allow_sending_without_reply: true };
-  }
-  if (method !== 'editMessageText') body.message_thread_id = thread;
-  const r = await call(env, league, method, body);
-  await env.DB.prepare('UPDATE posted_events SET status=?, telegram_message_id=?, payload=? WHERE event_key=?')
-    .bind(r.ok ? 'sent' : r.retry ? 'retry' : 'failed', r.id ?? null, r.retry ? JSON.stringify(o) : null, o.key).run();
-  if (!r.ok && !r.retry) await alert(env, league, `${o.key}: ${r.error}`, Math.floor(Date.now() / 1000));
-}
-
-// Resends only messages Telegram definitely refused (too many requests), and only while still news.
-export async function resend(env, league, now) {
-  if (isDry(env)) return;
-  const q = await env.DB.prepare("SELECT event_key, payload, posted_at FROM posted_events WHERE league=? AND status='retry' LIMIT 5").bind(league).all();
-  for (const row of q.results) {
-    if (now - row.posted_at > 600) { await env.DB.prepare("UPDATE posted_events SET status='failed', payload=NULL WHERE event_key=?").bind(row.event_key).run(); continue; }
-    const o = JSON.parse(row.payload);
-    const t = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind(`topic:${league}:${o.topic}`).first();
-    await send(env, league, o, Number(t.value));
-  }
-}
-
-// Private alert to the owner, at most one per league per hour.
+// Records an error and tells the owner privately, at most once per 30 minutes for the same error.
 export async function alert(env, league, text, now) {
   const clean = String(text).replace(/\d{6,}:[\w-]{20,}/g, '***').slice(0, 500);
   console.error(`[ALERT ${league}] ${clean}`);
-  const key = `alert:${league}:${Math.floor(now / 3600)}`;
-  const won = await env.DB.prepare('INSERT INTO posted_events (event_key, league, kind, telegram_chat_thread, status, posted_at) VALUES (?,?,?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key')
-    .bind(key, league, 'alert', 'owner', isDry(env) ? 'dry' : 'sent', now).all();
-  if (!won.results.length) return;
+  const key = `${league}:${clean.replace(/\d+/g, '#').slice(0, 200)}`; // numbers differ between repeats of the same error
+  const row = await env.DB.prepare(`INSERT INTO errors (key, league, text, first_at, last_at, alerted_at) VALUES (?1,?2,?3,?4,?4,?4)
+    ON CONFLICT (key) DO UPDATE SET count=count+1, text=?3, last_at=?4, alerted_count=CASE WHEN ?4-alerted_at>=1800 THEN count+1 ELSE alerted_count END,
+      alerted_at=CASE WHEN ?4-alerted_at>=1800 THEN ?4 ELSE alerted_at END RETURNING alerted_count, count`).bind(key, league, clean, now).all();
+  const { alerted_count, count } = row.results[0];
+  if (alerted_count !== count) return;
   if (isDry(env)) {
-    await env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, text) VALUES (?,?,?,?,?,?)')
-      .bind(new Date(now * 1000).toISOString(), league, 'owner', 'alert', key, clean).run();
+    await env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, text) VALUES (?,?,?,?,?,?)').bind(new Date(now * 1000).toISOString(), league, 'owner', 'alert', key, clean).run();
     return;
   }
-  await call(env, 'general', 'sendMessage', { chat_id: env.TG_OWNER_CHAT_ID, text: `⚠️ Football Live (${league}): ${clean}` });
+  await tellOwner(env, `⚠️ Football Live (${league}): ${clean}${count > 1 ? `\nSeen ${count} times in total.` : ''}`);
 }

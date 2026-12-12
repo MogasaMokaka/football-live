@@ -1,20 +1,34 @@
 // One league's minute, and one match's summary. Each is called as its own Worker run.
 import { espnDay, fetchBoard, fetchSummary } from './espn.js';
 import { applyBoard, applySummary, makeResult, pickSummary, reserve } from './engine.js';
-import { alert, commit, load, resend, snapshot } from './store.js';
+import { alert, commit, load, meter, snapshot } from './store.js';
 
 export const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
 const FIXTURE_AGE = 6 * 3600;
 
-export async function runLeague(env, league, now, callSummary) {
+// calls: { summary(id), kick(league), report(matchId) }, each a separate run.
+export async function runLeague(rawEnv, league, now, calls) {
+  const env = meter(rawEnv);
+  const out = { state: 'idle', live: 0, espn: null, usage: env.usage };
   try {
-    const [active, fx] = await env.DB.batch([
+    const [active, cfg, waiting] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM matches WHERE league=? AND status IN ('pre','live','ht','ft') AND kickoff_utc BETWEEN ? AND ?").bind(league, now - 5 * 3600, now + 75 * 60),
-      env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)').bind(`fixtures:${league}:0`, `fixtures:${league}:1`),
+      env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?, ?, 'report:first')").bind(`fixtures:${league}:0`, `fixtures:${league}:1`),
+      env.DB.prepare("SELECT 1 FROM posted_events WHERE league=? AND status IN ('queued','sending') LIMIT 1").bind(league),
     ]);
-    await resend(env, league, now);
-    if (!active.results.length) return await refreshFixtures(env, league, fx.results, now);
+    let problem = null;
+    // Wakes the league's sender. It works on its own, so this never waits for Telegram.
+    const kick = async (n) => { if (n) try { await calls.kick(league); } catch (e) { problem ??= new Error(`sending: ${e.message}`); } };
+    let queued = waiting.results.length;
 
+    if (!active.results.length) {
+      await kick(queued);
+      if (problem) await alert(env, league, problem.message, now);
+      out.state = await refreshFixtures(env, league, cfg.results, now);
+      if (out.state === 'fixtures') out.espn = now;
+      return out;
+    }
+    out.state = 'active';
     const matches = active.results.map(load);
     const before = new Map(matches.map((m) => [m, snapshot(m)]));
     const opsOf = new Map();
@@ -22,38 +36,56 @@ export async function runLeague(env, league, now, callSummary) {
     const playing = matches.filter((m) => m.status !== 'pre' || m.kickoff_utc - now <= 300);
     if (playing.length) {
       const first = Math.min(...playing.map((m) => m.kickoff_utc));
-      const board = new Map((await fetchBoard(league, espnDay(first))).map((e) => [e.id, e]));
-      for (const m of playing) {
-        const ev = board.get(m.event_id);
-        if (ev) opsOf.set(m, applyBoard(m, ev, now));
-      }
+      try {
+        const board = new Map((await fetchBoard(league, espnDay(first))).map((e) => [e.id, e]));
+        out.espn = now;
+        for (const m of playing) {
+          const ev = board.get(m.event_id);
+          if (ev) opsOf.set(m, applyBoard(m, ev, now));
+        }
+      } catch (e) { problem = e; }
     }
-    const pick = pickSummary(matches, now);
+    out.live = matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
+    const pick = problem ? null : pickSummary(matches, now);
     if (pick) reserve(pick, now);
-    // Alerts go out and everything is saved before the heavy summary starts.
+    // Everything is saved and the urgent messages are sent before the heavy summary starts.
     for (const m of matches) {
       let result = null;
       if (m.status === 'ft' && now - m.state.ftAt > 25 * 60) { m.status = 'done'; result = makeResult(m, m.state, null); }
-      await commit(env, m, before.get(m), opsOf.get(m) || [], now);
+      queued += await commit(env, m, before.get(m), opsOf.get(m) || [], now);
       if (result) await saveResult(env, m, result, now);
     }
-    if (pick && pick.status !== 'done') await callSummary(pick.event_id);
-    return 'live';
+    await kick(queued);
+    if (pick && pick.status !== 'done') {
+      try {
+        const r = await calls.summary(pick.event_id);
+        out.espn = now; env.usage.r += r.r; env.usage.w += r.w;
+        await kick(r.queued);
+      } catch (e) { problem ??= new Error(`summary ${pick.event_id}: ${e.message}`); }
+    }
+    const reportFor = cfg.results.find((r) => r.key === 'report:first')?.value;
+    const ended = reportFor && matches.find((m) => m.event_id === reportFor && (m.status === 'off' || (m.state.ftAt && now - m.state.ftAt >= 600)));
+    if (ended) await calls.report(ended.event_id);
+    if (problem) { out.state = 'error'; await alert(env, league, problem.message, now); }
   } catch (e) {
+    out.state = 'error';
     await alert(env, league, e.message, now);
-    return 'error';
   }
+  return out;
 }
 
-export async function runSummary(env, eventId, now) {
+export async function runSummary(rawEnv, eventId, now) {
+  const env = meter(rawEnv);
   const row = await env.DB.prepare('SELECT * FROM matches WHERE event_id=?').bind(eventId).first();
-  if (!row) return;
+  let queued = 0;
+  if (!row) return { ...env.usage, queued };
   try {
     const m = load(row), before = snapshot(m);
     const { ops, result } = applySummary(m, await fetchSummary(m.league, eventId, m.status === 'pre'), now);
-    await commit(env, m, before, ops, now);
+    queued = await commit(env, m, before, ops, now);
     if (result) await saveResult(env, m, result, now);
   } catch (e) { await alert(env, row.league, `summary ${eventId}: ${e.message}`, now); }
+  return { ...env.usage, queued };
 }
 
 async function saveResult(env, m, r, now) {

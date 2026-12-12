@@ -3,16 +3,16 @@
   "name": "football-live",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
-  // No public URL: only the Clock and the Worker's own calls can start it.
-  "workers_dev": false,
+  // The public URL answers only Telegram's webhook (secret header), and then only the owner's private chat.
+  "workers_dev": true,
   "preview_urls": false,
   // The account's 5 free cron slots are used by other projects, so a Durable Object alarm ticks every minute instead.
   // It is started once with: node scripts/start_clock.js
-  "durable_objects": { "bindings": [{ "name": "CLOCK", "class_name": "Clock" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }],
+  "durable_objects": { "bindings": [{ "name": "CLOCK", "class_name": "Clock" }, { "name": "SENDER", "class_name": "Sender" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }, { "tag": "v2", "new_sqlite_classes": ["Sender"] }],
   "vars": {
-    // Anything other than exactly "false" means dry run: nothing is sent to Telegram.
-    "DRY_RUN": "true"
+    // LIVE since 12 December 2026. Anything other than exactly "false" means dry run: nothing is sent to the group.
+    "DRY_RUN": "false"
   },
   "d1_databases": [
     {

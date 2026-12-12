@@ -6,4 +6,4 @@ for (let i = 0; i < s.length; i++) {
   if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
   if (c === '"') str = true; else if (c === '{') { if (depth++ === 0) start = i; } else if (c === '}' && --depth === 0) runs.push(JSON.parse(s.slice(start, i + 1)));
 }
-for (const r of runs) console.log(new Date(r.eventTimestamp).toISOString().slice(11, 19), (r.event?.rpcMethod || (r.event?.cron ? 'cron' : '?')).padEnd(8), r.outcome, `cpu ${r.cpuTime} ms, wall ${r.wallTime} ms`, r.exceptions?.length ? JSON.stringify(r.exceptions) : '', (r.logs || []).map((l) => l.message.join(' ').slice(0, 160)).join(' // '));
+for (const r of runs) console.log(new Date(r.eventTimestamp).toISOString().slice(11, 19), `${r.entrypoint || ''} ${r.event?.rpcMethod || (r.event?.request ? 'webhook' : 'alarm')}`.padEnd(16), r.outcome, `cpu ${r.cpuTime} ms, wall ${r.wallTime} ms`, r.exceptions?.length ? JSON.stringify(r.exceptions) : '', (r.logs || []).map((l) => l.message.join(' ').slice(0, 160)).join(' // '));

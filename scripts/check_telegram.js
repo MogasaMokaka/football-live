@@ -42,7 +42,8 @@ function setEnv(key, value) {
   const g = env.TG_TOKEN_GENERAL;
   const wh = await api(g, 'getWebhookInfo');
   console.log('webhook set:', Boolean(wh.result?.url), '| pending updates:', wh.result?.pending_update_count);
-  const u = await api(g, 'getUpdates', { limit: 100, allowed_updates: JSON.stringify(['message', 'my_chat_member', 'chat_member']) });
+  // Telegram does not allow getUpdates while the Worker's webhook is set; the IDs are already in .env then.
+  const u = wh.result?.url ? { ok: true, result: [] } : await api(g, 'getUpdates', { limit: 100, allowed_updates: JSON.stringify(['message', 'my_chat_member', 'chat_member']) });
   if (!u.ok) console.log('getUpdates failed:', u.description);
   const groups = new Map(); const starters = new Map();
   for (const x of u.result || []) {

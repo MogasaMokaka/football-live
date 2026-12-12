@@ -1,20 +1,24 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { LEAGUES, runLeague, runSummary } from './core.js';
-import { alert } from './store.js';
+import { firstReport, webhook } from './control.js';
+import { flush } from './sender.js';
+import { alert, meter } from './store.js';
+import { isDry, tellOwner } from './telegram.js';
 
 const seconds = () => Math.floor(Date.now() / 1000);
 const nextMinute = () => (Math.floor(Date.now() / 60000) + 1) * 60000;
+const clock = (env) => env.CLOCK.get(env.CLOCK.idFromName('main'));
+const io = { now: () => Date.now() / 1000, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
 // Reached only through the Worker's binding to itself. Every call is a separate run with its own CPU limit.
 export class Runner extends WorkerEntrypoint {
-  league(league) { return runLeague(this.env, league, seconds(), (id) => this.env.SELF.summary(id)); }
+  league(league) {
+    const { SELF } = this.env;
+    return runLeague(this.env, league, seconds(), { summary: (id) => SELF.summary(id), kick: (l) => this.env.SENDER.get(this.env.SENDER.idFromName(l)).kick(l), report: (id) => SELF.report(id) });
+  }
   summary(id) { return runSummary(this.env, id, seconds()); }
-  startClock() { return this.env.CLOCK.get(this.env.CLOCK.idFromName('main')).start(); }
-}
-
-async function tick(env) {
-  const runs = await Promise.allSettled(LEAGUES.map((l) => env.SELF.league(l)));
-  for (const [i, r] of runs.entries()) if (r.status === 'rejected') await alert(env, LEAGUES[i], `run failed: ${r.reason?.message || r.reason}`, seconds());
+  async report(id) { await firstReport(this.env, id, await clock(this.env).usage(), seconds()); }
+  startClock() { return clock(this.env).start(); }
 }
 
 // One-per-minute timer. The next alarm is set first, so a failed minute never stops the clock,
@@ -25,10 +29,53 @@ export class Clock extends DurableObject {
     if (!had) await this.ctx.storage.setAlarm(nextMinute());
     return { alreadyRunning: !!had, next: new Date(await this.ctx.storage.getAlarm()).toISOString() };
   }
+  async usage() { return (await this.ctx.storage.get('usage')) || null; }
   async alarm() {
     await this.ctx.storage.setAlarm(nextMinute());
-    try { await tick(this.env); } catch (e) { console.error('tick failed:', e.message); }
+    try { await this.tick(); } catch (e) {
+      console.error('tick failed:', e.message);
+      // Reached when even the database is down, so the 30-minute rule is kept here instead.
+      const last = (await this.ctx.storage.get('tickAlert')) || 0;
+      if (isDry(this.env) || seconds() - last < 1800) return;
+      await this.ctx.storage.put('tickAlert', seconds());
+      await tellOwner(this.env, `⚠️ Football Live: a whole minute failed: ${String(e.message).slice(0, 300)}`);
+    }
+  }
+  // Daily totals for /status. Cloudflare's limits reset at midnight UTC.
+  async record(r, w, espn = {}) {
+    const day = new Date().toISOString().slice(0, 10), old = await this.usage();
+    const u = old?.day === day ? old : { day, r: 0, w: 0, espn: old?.espn };
+    await this.ctx.storage.put('usage', { day, r: u.r + r, w: u.w + w, espn: { ...u.espn, ...espn } });
+  }
+  async tick() {
+    const runs = await Promise.allSettled(LEAGUES.map((l) => this.env.SELF.league(l)));
+    let r = 0, w = 0;
+    const espn = {}, failed = [];
+    for (const [i, x] of runs.entries()) {
+      if (x.status === 'rejected') { failed.push([LEAGUES[i], x.reason]); continue; }
+      r += x.value.usage.r; w += x.value.usage.w;
+      if (x.value.espn) espn[LEAGUES[i]] = x.value.espn;
+    }
+    await this.record(r, w, espn);
+    for (const [l, e] of failed) await alert(this.env, l, `run failed: ${e?.message || e}`, seconds());
   }
 }
 
-export default { fetch: () => new Response('Not found', { status: 404 }) };
+// One per league. Sends that league's queue a few messages at a time; each alarm is a fresh run.
+// Alarms of one Sender never overlap, so a bot's messages always go out in order.
+export class Sender extends DurableObject {
+  async kick(league) {
+    if (!(await this.ctx.storage.get('league'))) await this.ctx.storage.put('league', league);
+    const at = await this.ctx.storage.getAlarm();
+    if (!at || at > Date.now()) await this.ctx.storage.setAlarm(Date.now());
+  }
+  async alarm() {
+    const league = await this.ctx.storage.get('league'), env = meter(this.env);
+    let next = 60; // after an unexpected problem, look again in a minute
+    try { next = await flush(env, league, io); } catch (e) { await alert(env, league, `sending: ${e.message}`, seconds()); }
+    if (next !== null && !(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + next * 1000);
+    await clock(this.env).record(env.usage.r, env.usage.w);
+  }
+}
+
+export default { fetch: (req, env) => webhook(req, env, () => clock(env).usage(), seconds()) };

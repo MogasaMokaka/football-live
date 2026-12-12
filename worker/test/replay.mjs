@@ -5,24 +5,47 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runLeague, runSummary } from '../src/core.js';
+import { flush } from '../src/sender.js';
+import { firstReport } from '../src/control.js';
 
 const DIR = path.join(import.meta.dirname, '..', '..', 'data', 'samples');
 const read = (f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
-const MIGRATION = fs.readFileSync(path.join(import.meta.dirname, '..', 'migrations', '0001_init.sql'), 'utf8');
+const MIGRATION = fs.readdirSync(path.join(import.meta.dirname, '..', 'migrations')).sort().map((f) => fs.readFileSync(path.join(import.meta.dirname, '..', 'migrations', f), 'utf8')).join('\n');
 const SETTINGS = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'config', 'settings.sql'), 'utf8');
 
-function fakeD1() {
+export function fakeD1(onCall = () => {}) {
   const db = new DatabaseSync(':memory:');
   db.exec(MIGRATION); db.exec(SETTINGS);
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     exec() { const s = db.prepare(sql); return /^\s*SELECT|RETURNING/i.test(sql) ? { results: s.all(...args) } : (s.run(...args), { results: [] }); },
-    async all() { return this.exec(); }, async run() { return this.exec(); }, async first() { return this.exec().results[0] ?? null; },
+    async all() { onCall(); return this.exec(); }, async run() { onCall(); return this.exec(); },
   });
-  return { raw: db, prepare: (s) => stmt(s), async batch(list) { db.exec('BEGIN'); try { const r = list.map((s) => s.exec()); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
+  return { raw: db, prepare: (s) => stmt(s), async batch(list) { onCall(); db.exec('BEGIN'); try { const r = list.map((s) => s.exec()); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
 }
 
-export async function replay(league, id, { liveMock = false, mutate } = {}) {
+// A stand-in Telegram that keeps the messages, and refuses more than 20 calls a minute per bot like the real one.
+export function fakeTelegram(clock, { refuse = () => null } = {}) {
+  const t = { shown: new Map(), calls: [], refused: 0, owner: [], id: 100 };
+  t.handle = (url, body) => {
+    const method = url.split('/').pop(), bot = url.split('/bot')[1].split('/')[0], now = clock();
+    if (body.chat_id === 'OWNER') { t.owner.push(body.text); return { ok: true, result: { message_id: 1 } }; }
+    const bad = refuse(method, body, t) || (t.calls.filter((c) => c.bot === bot && now - c.now < 60).length >= 20 ? { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 30 } } : null);
+    if (bad) { t.refused++; return bad; }
+    const text = body.text ?? body.rich_message.html;
+    t.calls.push({ bot, now, method, text, ...body });
+    if (method === 'editMessageText') {
+      if (!t.shown.has(body.message_id)) return { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' };
+      t.shown.get(body.message_id).text = text;
+      return { ok: true, result: { message_id: body.message_id } };
+    }
+    t.shown.set(++t.id, { thread: body.message_thread_id, text, reply: body.reply_parameters?.message_id });
+    return { ok: true, result: { message_id: t.id } };
+  };
+  return t;
+}
+
+export async function replay(league, id, { live = false, mutate, refuse, onMinute, report } = {}) {
   const full = read(`${league}_summary_${id}.json`);
   const boardFile = fs.readdirSync(DIR).find((f) => f.startsWith(`${league}_scoreboard_2`) && read(f).events.some((e) => e.id === id));
   const ev = read(boardFile).events.find((e) => e.id === id);
@@ -58,40 +81,61 @@ export async function replay(league, id, { liveMock = false, mutate } = {}) {
   };
   const summary = () => ({ ...full, keyEvents: key.filter((k) => now >= k.at), commentary: commentary.filter((x) => now >= x.at).map((x) => x.c), rosters: now >= marks.ko - 3600 ? full.rosters : [] });
 
-  const counts = { board: 0, summary: 0, telegram: 0, maxSubrequests: 0 };
-  const sentLog = [];
-  let sub = 0, msgId = 100;
+  const counts = { board: 0, summary: 0, maxSubrequests: 0 };
+  let sub = 0, t2 = 0;
+  // Each run has its own subrequest count, like separate Worker runs.
+  const run = async (fn) => { const outer = sub; sub = 0; const r = await fn(); counts.maxSubrequests = Math.max(counts.maxSubrequests, sub); sub = outer + 1; return r; };
+  const telegram = fakeTelegram(() => t2, { refuse });
   globalThis.fetch = async (url, init) => {
     sub++;
     const json = (o) => new Response(JSON.stringify(o));
     if (url.includes('/scoreboard')) { counts.board++; return json(board()); }
     if (url.includes('/summary')) { counts.summary++; return json(summary()); }
-    if (url.startsWith('https://api.telegram.org/') && liveMock) {
-      counts.telegram++;
-      sentLog.push({ method: url.split('/').pop(), ...JSON.parse(init.body) });
-      return json(liveMock === 'flaky' && counts.telegram % 5 === 0 ? { ok: false, error_code: 429, description: 'Too Many Requests' } : { ok: true, result: { message_id: ++msgId } });
-    }
+    if (url.startsWith('https://api.telegram.org/') && live) return json(telegram.handle(url, JSON.parse(init.body)));
     throw new Error('blocked fetch');
   };
-  const env = { DB: fakeD1(), DRY_RUN: liveMock ? 'false' : 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };
+  const env = { DB: fakeD1(() => sub++), DRY_RUN: live ? 'false' : 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };
+  if (report) env.DB.raw.prepare("INSERT INTO settings VALUES ('report:first', ?)").run(id);
   const log = console.log, err = console.error; const errors = [];
   console.log = () => {}; console.error = (x) => errors.push(x);
   let idleEspn = 0;
   for (now = Math.floor(marks.ko - 100 * 60); now < marks.ft + 40 * 60; now += 60) {
-    sub = 0;
+    t2 = now;
     const b = counts.board + counts.summary;
-    const r = await runLeague(env, league, now, async (x) => { counts.maxSubrequests = Math.max(counts.maxSubrequests, sub); sub = 0; await runSummary(env, x, now); });
-    counts.maxSubrequests = Math.max(counts.maxSubrequests, sub);
-    if (r === 'idle') idleEspn += counts.board + counts.summary - b;
+    await onMinute?.(env, now, marks, telegram);
+    const io = { now: () => t2, sleep: async (ms) => { t2 += ms / 1000; } };
+    const r = await run(() => runLeague(env, league, now, {
+      summary: (x) => run(() => runSummary(env, x, now)),
+      kick: (l) => run(() => drain(env, l, io, now + 59, run)),
+      report: (x) => run(() => firstReport(env, x, { r: 1, w: 1 }, now)),
+    }));
+    if (r.state === 'idle') idleEspn += counts.board + counts.summary - b;
   }
   console.log = log; console.error = err;
   const all = (q) => env.DB.raw.prepare(q).all();
-  return { counts, errors, idleEspn, sentLog, full, log: all('SELECT * FROM dry_run_log ORDER BY id'), match: all('SELECT * FROM matches')[0], result: all('SELECT * FROM results')[0], posted: all('SELECT * FROM posted_events') };
+  const sent = all('SELECT * FROM sent_log ORDER BY id');
+  return { counts, errors, idleEspn, telegram, full, env, log: all('SELECT * FROM dry_run_log ORDER BY id'), match: all('SELECT * FROM matches')[0], result: all('SELECT * FROM results')[0], sent, posted: all('SELECT * FROM posted_events') };
+}
+
+// Acts like the Sender alarm: run again after the wait it asks for, until the given time.
+export async function drain(env, league, io, until, run = (f) => f()) {
+  for (let i = 0; i < 100; i++) {
+    const next = await run(() => flush(env, league, io));
+    if (next === null || io.now() + next > until) return;
+    await io.sleep(next * 1000);
+  }
+  throw new Error('sender never stops');
+}
+// What a member finally sees for each posted key: the last text written to it.
+export function finalTexts(rows) {
+  const shown = new Map();
+  for (const x of rows) if (x.action !== 'edit') shown.set(x.event_key, x.text); else shown.set(x.target ?? x.event_key.replace(/:e\d+(?=@live$|$)/, ''), x.text);
+  return shown;
 }
 
 const [a, b] = import.meta.main ? process.argv.slice(2) : [];
 if (a === 'all') {
-  let bad = 0;
+  let bad = 0, most = 0, calls = 0;
   for (const f of fs.readdirSync(DIR).filter((x) => /_summary_/.test(x))) {
     const [, l, id] = f.match(/^(\w+\.\d)_summary_(\d+)/);
     const r = await replay(l, id);
@@ -104,22 +148,45 @@ if (a === 'all') {
     const issues = [];
     if (goals.length !== real.length) issues.push(`goals ${goals.length}/${real.length}`);
     if (goals.filter((g) => g.assist).length !== assists) issues.push(`assists ${goals.filter((g) => g.assist).length}/${assists}`);
-    if (n('goal') !== real.length + deleted) issues.push(`goal posts ${n('goal')}/${real.length + deleted}`);
-    if (n('goal_off') !== deleted) issues.push(`ruled out ${n('goal_off')}/${deleted}`);
-    for (const k of ['kickoff', 'halftime', 'fulltime', 'lineup', 'halftime_edit']) if (n(k) !== 1) issues.push(`${k} ${n(k)}`);
-    if (n('red') !== r.full.keyEvents.filter((k) => k.type.text === 'Red Card').length) issues.push('reds');
+    // Big events are posted twice: main topic and live topic.
+    if (n('goal') !== 2 * (real.length + deleted)) issues.push(`goal posts ${n('goal')}/${2 * (real.length + deleted)}`);
+    if (n('goal_off') !== 2 * deleted) issues.push(`ruled out ${n('goal_off')}/${2 * deleted}`);
+    for (const k of ['kickoff', 'halftime', 'fulltime', 'halftime_edit']) if (n(k) !== 2) issues.push(`${k} ${n(k)}`);
+    if (n('lineup') !== 1) issues.push(`lineup ${n('lineup')}`);
+    if (n('red') !== 2 * r.full.keyEvents.filter((k) => k.type.text === 'Red Card').length) issues.push('reds');
     if (r.match.status !== 'done') issues.push('status ' + r.match.status);
     if (r.errors.length) issues.push(r.errors[0]);
     if (r.idleEspn) issues.push('ESPN called while idle');
-    if (new Set(posts.map((p) => p.text)).size !== posts.length) issues.push('repeated text');
+    if (new Set(posts.map((p) => p.thread + p.text)).size !== posts.length) issues.push('repeated text');
+
+    // The same match again, really "sending" to the stand-in Telegram.
+    const v = await replay(l, id, { live: true });
+    const want = finalTexts(r.log), got = new Map();
+    for (const p of v.posted) if (p.status === 'sent' && !p.kind.endsWith('_edit')) got.set(p.event_key, v.telegram.shown.get(p.telegram_message_id));
+    for (const [k, text] of want) {
+      if (/:km:/.test(k)) continue; // key moments may be joined
+      if (got.get(k)?.text !== text) issues.push(`group shows wrong text for ${k}`);
+      if (k.endsWith('@live')) {
+        if (got.get(k)?.thread === got.get(k.slice(0, -5))?.thread) issues.push(`${k} in the wrong topic`);
+      }
+    }
+    for (const [k, m] of got) if (/:off/.test(k) && m.reply !== v.posted.find((p) => p.event_key === k.replace(':off', ''))?.telegram_message_id) issues.push(`${k} does not answer its goal`);
+    const lines = (list) => list.filter((x) => x.includes('🎙')).join('\n').split('\n').sort().join('\n');
+    if (lines(r.log.map((x) => x.text)) !== lines([...v.telegram.shown.values()].map((x) => x.text))) issues.push('key moments lost or repeated');
+    if (v.telegram.refused) issues.push(`${v.telegram.refused} refused for speed`);
+    if (v.errors.length) issues.push(v.errors[0]);
+    if (v.counts.maxSubrequests > 45) issues.push('subrequests ' + v.counts.maxSubrequests);
+    most = Math.max(most, v.counts.maxSubrequests); calls += v.telegram.calls.length;
+
     if (issues.length) bad++;
-    console.log(f.slice(0, -5), issues.length ? 'PROBLEM ' + issues.join(', ') : 'ok', `| moments ${n('moments')} | summaries ${r.counts.summary} | state ${r.match.state.length} B`);
+    console.log(f.slice(0, -5), issues.length ? 'PROBLEM ' + [...new Set(issues)].slice(0, 5).join(', ') : 'ok', `| Telegram calls ${v.telegram.calls.length}`);
   }
+  console.log(`Telegram calls per match: ${Math.round(calls / 53)} on average. Most subrequests in one run: ${most}`);
   console.log(bad ? `${bad} with problems` : 'all ok');
   if (bad) process.exitCode = 1;
 } else if (a) {
-  const r = await replay(a, b, { liveMock: process.argv.includes('--live-mock') && 'flaky' });
+  const r = await replay(a, b, { live: process.argv.includes('--live-mock') });
   for (const x of r.log) console.log(`${x.time.slice(11, 16)} [${x.thread}] ${x.action}${x.target ? ' of ' + x.target.split(':').slice(1).join(':') : ''}\n${x.text}\n`);
-  for (const x of r.sentLog) console.log(JSON.stringify(x));
+  for (const x of r.sent) console.log(`${x.time.slice(11, 19)} [${x.thread}] ${x.kind} #${x.message_id}\n${x.text}\n`);
   console.log(r.counts, r.errors, 'result:', r.result);
 }

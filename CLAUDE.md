@@ -58,15 +58,21 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Telegram allows about 20 messages per minute in one group.
 
 ## How the Worker is built (details in REPORT_PHASE2.md)
-- `worker/src`: index.js (clock and self-calls), core.js (one league minute, one summary), engine.js (match logic, no I/O), format.js (all message texts), espn.js, store.js (D1 and delivery), telegram.js (blocked unless DRY_RUN is exactly "false").
+- `worker/src`: index.js (clock and self-calls), core.js (one league minute, one summary), engine.js (match logic, no I/O), format.js (all message texts), espn.js, store.js (D1, fills the queue), sender.js (sends the queue: limits, priority, merging), control.js (webhook, owner commands, first match report), telegram.js (group messages blocked unless DRY_RUN is exactly "false").
 - League and summary runs are separate self-calls through the `SELF` service binding; each gets its own 10 ms CPU (tested).
 - Deploy with `npm run deploy` in `worker/`. It runs all tests first. Never deploy past a failed test.
 - Every post and edit claims a UNIQUE `event_key` in posted_events before it is sent. Never bypass this.
 - `scripts/start_clock.js` starts the clock if it stops. `scripts/d1.js "SQL"` queries the live database. `scripts/tail_stats.js` shows CPU from a saved tail.
+- Sending: one Sender Durable Object per league, 3 messages per run because each costs about 1.3 ms of CPU. Never send in the league or summary run.
+- Big events are mirrored to the Live topic with `@live` keys (store.js `withMirrors`). Edits and replies must always go through this.
+- `/pause` marks messages as skipped; they must never come out later.
+- The General bot has a webhook, so getUpdates does not work. `scripts/setup_webhook.js` sets it again; `scripts/test_webhook.js` tests it.
+- `scripts/test_queue_live.js` posts real test messages in the group and deletes them. Do not run it during matches.
 - ESPN goal clocks are capped at 45'/90' in stoppage time, so also compare the displayed minute.
 
 ## Progress
 - Phase 1 (setup + read-only checks): DONE 2026-12-12.
-- Phase 2 (topics, D1, live Worker): DONE 2026-12-12, deployed with DRY_RUN on. Topics created, guide pinned, 53 matches replayed correctly.
-- NEXT: the owner reviews dry_run_log from real matches. Do NOT turn DRY_RUN off before they say so. Also measure CPU during live matches with several games.
+- Phase 2 (topics, D1, live Worker): DONE 2026-12-12.
+- Phase 3 (go live): DONE 2026-12-12. LIVE, DRY_RUN is "false". Mirrored topics, owner commands, sending queue, private alerts. Details in REPORT_PHASE3.md.
+- NEXT: check the first match report and `sent_log` after the first matches, and measure CPU with several live matches.
 - Not built yet: General topic posts, live board, tables, GitHub Actions posts.

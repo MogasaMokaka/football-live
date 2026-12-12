@@ -6,6 +6,6 @@ A free Telegram live-football bot for the Premier League, La Liga, Serie A, Bund
 - Daily and weekly posts: GitHub Actions
 - Match data: ESPN public JSON
 
-Status: in development. The live engine runs in dry-run mode: it logs messages instead of sending them.
+Status: live match updates are running. Daily posts, the live board and tables are still to come.
 
 Secrets live in a local `.env` file that is never committed.

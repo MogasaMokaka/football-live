@@ -1,7 +1,8 @@
 // Awkward situations, run through the real code with ESPN faked. Usage: node test/edge.mjs
 import assert from 'node:assert/strict';
-import { replay } from './replay.mjs';
-const dry = (r, k) => r.log.filter((x) => r.posted.find((p) => p.event_key === x.event_key)?.kind === k);
+import { finalTexts, replay } from './replay.mjs';
+const dry = (r, k) => r.log.filter((x) => !x.event_key.endsWith('@live') && r.posted.find((p) => p.event_key === x.event_key)?.kind === k);
+const live = (r, k) => r.log.filter((x) => x.event_key.endsWith('@live') && r.posted.find((p) => p.event_key === x.event_key)?.kind === k);
 const scoring = (e) => e.competitions[0].details.filter((d) => d.scoringPlay);
 const ID = ['eng.1', '401879213']; // Chelsea 3, first goal 17' Caicedo, assist Neto
 const test = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { console.log('FAIL', name, '\n', e.message); process.exitCode = 1; } };
@@ -50,13 +51,50 @@ await test('no key moments long after full time', async () => {
     assert.ok(dry(r, 'moments').every((x) => Date.parse(x.time) - end <= 120000));
   }
 });
-await test('live sending with Telegram refusing every 5th message: no duplicates, all posts arrive, edits hit real messages', async () => {
-  const r = await replay(...ID, { liveMock: 'flaky' });
-  assert.equal(r.log.length, 0);
-  const kinds = ['kickoff', 'goal', 'halftime', 'fulltime', 'lineup', 'moments', 'red'];
-  for (const k of kinds) assert.equal(r.posted.filter((p) => p.kind === k && p.status === 'sent').length, dry(base, k).length, k);
-  assert.ok(r.sentLog.filter((x) => x.method === 'editMessageText').every((x) => x.message_id > 100));
-  assert.ok(r.sentLog.filter((x) => x.method !== 'editMessageText').every((x) => [8, 9].includes(x.message_thread_id)));
-  const ids = r.posted.filter((p) => p.telegram_message_id && !p.kind.endsWith('_edit')).map((p) => p.telegram_message_id);
-  assert.equal(new Set(ids).size, ids.length);
+await test('corrections reach both topics: changed scorer, red card taken back, VAR', async () => {
+  let first;
+  const wrong = await replay(...ID, { mutate: (e, now) => { const d = scoring(e)[0]; if (d) { first ??= now; if (now - first < 240) d.athletesInvolved = [{ id: '999', displayName: 'Wrong Player' }]; } } });
+  const red = await replay('esp.1', '401882785', { mutate: (e, now, k) => { if (now > k.ko + 45 * 60) { const c = e.competitions[0]; c.details = c.details.filter((d) => !d.redCard); } } });
+  const vAR = await replay('eng.1', '401879216');
+  for (const r of [wrong, red, vAR]) {
+    for (const k of ['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']) {
+      assert.deepEqual(live(r, k).map((x) => [x.text, x.action, x.target]), dry(r, k).map((x) => [x.text, x.action, x.target && x.target + '@live']), k);
+    }
+  }
+  assert.equal(live(vAR, 'goal_off').length, 2); assert.ok(live(red, 'red_off').length === 1);
+  assert.ok([...finalTexts(wrong.log).values()].every((t) => !t.includes('Wrong')));
+});
+await test('Telegram refuses every 5th call: nothing lost, nothing doubled, final texts right', async () => {
+  let i = 0;
+  const r = await replay(...ID, { live: true, refuse: () => (++i % 5 === 0 ? { ok: false, error_code: 429, parameters: { retry_after: 7 } } : null) });
+  const want = finalTexts(base.log);
+  for (const [k, text] of want) if (!/:km:/.test(k)) assert.equal(r.telegram.shown.get(r.posted.find((p) => p.event_key === k).telegram_message_id)?.text, text, k);
+  const posts = r.telegram.calls.filter((c) => c.method !== 'editMessageText').map((c) => c.message_thread_id + c.text);
+  assert.equal(new Set(posts).size, posts.length);
+});
+await test('one message Telegram always rejects does not block the others', async () => {
+  const r = await replay(...ID, { live: true, refuse: (m, b) => (b.text?.startsWith('🟢') ? { ok: false, error_code: 500, description: 'Internal' } : null) });
+  assert.equal(r.posted.filter((p) => p.kind === 'goal' && p.status === 'sent').length, goals * 2);
+  assert.ok(r.telegram.owner.length <= 8 && r.telegram.owner.length >= 1, 'owner alerts ' + r.telegram.owner.length);
+});
+await test('pause from 20 to 70 minutes: events skipped, never sent late, no doubles; play resumes normally', async () => {
+  const { pause, resume } = await import('../src/control.js');
+  let a, b, atPause, atResume;
+  const id = ['eng.1', '401879216']; // goals 29', 67'; VAR 81', 87'
+  const r = await replay(...id, { live: true, onMinute: async (env, now, k, t) => {
+    if (!a && now > k.ko + 20 * 60) { a = now; await pause(env); atPause = t.calls.length; }
+    if (!b && now > k.sh + 24 * 60) { b = now; atResume = t.calls.length; await resume(env); }
+  } });
+  assert.equal(atPause, atResume);
+  const texts = r.telegram.calls.map((c) => c.text);
+  assert.ok(!texts.some((t) => /29' |67' |Half-time:/.test(t) && !t.includes('🏁')), 'something from the pause came out');
+  assert.equal(r.posted.filter((p) => p.kind === 'goal' && p.status === 'sent').length, 4);
+  assert.equal(r.posted.filter((p) => p.kind === 'goal_off' && p.status === 'sent').length, 4);
+  assert.match(texts.at(-1), /0–2 Hull City/);
+  assert.equal(JSON.parse(r.result.goals).length, 2);
+});
+await test('first match report: once, privately, after full time', async () => {
+  const r = await replay(...ID, { live: true, report: true });
+  const reports = r.telegram.owner.filter((x) => x.startsWith('📋'));
+  assert.equal(reports.length, 1); assert.match(reports[0], /Chelsea 3–0 Liverpool[\s\S]*Errors: none/);
 });
