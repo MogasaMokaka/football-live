@@ -64,7 +64,7 @@ export function dayResults(day, games) {
   const most = Math.max(0, ...[...by.values()].map((x) => x.c)), top = most >= 2 ? [...by.values()].filter((x) => x.c === most) : [];
   return `<h3>🌙 ${shortDay(day)} · ${n(games.filter((g) => !off(g)).length, 'game')}, ${n(total, 'goal')}</h3>${groups.join('')}`
     + (win ? `<p>⭐ <b>Biggest win:</b> ${score(win)}</p>` : '')
-    + (top.length ? `<p>⚽ <b>Top ${top.length > 1 ? 'scorers' : 'scorer'} of the day:</b> ${top.map((x) => `${esc(x.name)} (${esc(x.team)})`).join(', ')}, ${most} goals</p>` : '');
+    + (top.length ? `<p>⚽ <b>Top ${top.length > 1 ? 'scorers' : 'scorer'} of the day:</b> ${top.map((x) => `${esc(x.name)} (${esc(x.team)})`).join(', ')}, ${most} goals${top.length > 1 ? ' each' : ''}</p>` : '');
 }
 
 // leagues: [{ league, table, scorers, assists, next }], next = the best big games of the coming round.
