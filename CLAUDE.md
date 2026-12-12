@@ -36,7 +36,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 
 ### Messages
 - Always name the match. Every event shows its minute, except kick-off and half-time.
-- Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. `results` keeps the full names.
+- Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. Table headers are the exception: always 3-letter codes (`tableCode` in format.js), also in future tables. `results` keeps the full names.
 - Telegram rich messages for lineups, HT, FT and daily posts. Goal alerts are ordinary messages so the notification shows everything: "⚽ GOAL! <team>", score with the scoring side bold, minute and scorer, then "🅰️ <assist>" by edit.
 - Key moments: one bold match header per message, then one line per moment starting with the minute. Icons: 🧤 save, 😮 near miss, 🥅 woodwork, 🔄 sub (⬆️ in ⬇️ out), 🟨 booking, 🚑 injury.
 - VAR ruled-out goal = reply "🚫 NO GOAL!" + original edited to strikethrough and "❌ Ruled out by VAR". Scorer corrections = edit.
@@ -76,6 +76,9 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - A VAR card upgrade is written into the red card message (edit), never posted after it.
 - All ordinary messages use parse_mode HTML, so every name must go through `esc()`.
 - Idle leagues are not run: the Clock object keeps a `wake` time per league. After changing matches or fixture settings by hand, run `scripts/start_clock.js`, which clears it.
+
+## Known issues
+- A Live key-moments message keeps the score it was sent with. If VAR then rules that goal out, its header stays wrong (seen in replay: "Bournemouth 1–2 Hull" at 81'). The goal, HT and FT messages are corrected. Left as is on purpose (owner, 2026-12-12): rare.
 
 ## Progress
 - Phase 1 (setup + read-only checks): DONE 2026-12-12.

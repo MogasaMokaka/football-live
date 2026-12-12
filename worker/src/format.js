@@ -45,7 +45,12 @@ export function compactStats(stats) {
   return [row('Possession %', 'possessionPct'), row('Shots', 'totalShots'), row('On target', 'shotsOnTarget'), row('Corners', 'wonCorners'),
     row('Fouls', 'foulsCommitted'), row('Offsides', 'offsides'), row('Saves', 'saves'), row('Yellow cards', 'yellowCards'), row('Red cards', 'redCards')].filter(Boolean);
 }
-const table = (m, list) => `<table bordered compact><tr><th>${esc(teamName(m, 'home'))}</th><th></th><th>${esc(teamName(m, 'away'))}</th></tr>${list.map(([l, x, y]) => `<tr><td align="center">${x}</td><td align="center">${l}</td><td align="center">${y}</td></tr>`).join('')}</table>`;
+// Table headers are 3-letter codes, so both columns have the same width on a phone.
+export function tableCode(m, t) {
+  const code = m[`${t}_code`] || '';
+  return /^\p{L}{3}$/u.test(code) ? code.toUpperCase() : teamName(m, t).replace(/[^\p{L}]/gu, '').slice(0, 3).toUpperCase();
+}
+const table = (m, list) => `<table bordered compact><tr><th align="center">${esc(tableCode(m, 'home'))}</th><th></th><th align="center">${esc(tableCode(m, 'away'))}</th></tr>${list.map(([l, x, y]) => `<tr><td align="center">${x}</td><td align="center">${l}</td><td align="center">${y}</td></tr>`).join('')}</table>`;
 const goalLine = (m, g) => [order(g), `<li>⚽ ${esc(g.d)} <b>${esc(teamName(m, g.t))}</b>: ${esc(scorer(g))}</li>`];
 const redLine = (m, r) => [order(r), `<li>🟥 ${esc(r.d)} <b>${esc(teamName(m, r.t))}</b>: ${esc(r.name || 'Unknown')}</li>`];
 const inOrder = (lines) => (lines.length ? `<ul>${lines.sort((a, b) => a[0] - b[0]).map((x) => x[1]).join('')}</ul>` : '');

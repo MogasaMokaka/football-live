@@ -1,5 +1,6 @@
 // Awkward situations, run through the real code with ESPN faked. Usage: node test/edge.mjs
 import assert from 'node:assert/strict';
+import { tableCode } from '../src/format.js';
 import { pickSummaries } from '../src/engine.js';
 import { runLeague } from '../src/core.js';
 import { fakeD1, finalTexts, orderProblems, replay } from './replay.mjs';
@@ -156,4 +157,8 @@ await test('several matches at half-time in one minute: up to 3 get their detail
   assert.equal(pickSummaries(list, 10).length, 3);
   assert.ok(pickSummaries(list, 10).every((x) => x.event_id !== 'goal'));
   assert.deepEqual(pickSummaries(list.slice(0, 1), 10).map((x) => x.event_id), ['goal']);
+});
+await test('table headers: ESPN code, or the first 3 letters of the short name', () => {
+  const code = (home_code, home_short) => tableCode({ home_code, home_short, home: 'Full Name' }, 'home');
+  assert.deepEqual([code('BOU', 'Bournemouth'), code('LYON', 'Lyon'), code('ROMA', 'AS Roma'), code(null, 'Málaga'), code('B04', 'Leverkusen')], ['BOU', 'LYO', 'ASR', 'MÁL', 'LEV']);
 });

@@ -38,3 +38,8 @@ All 65 replay messages were deleted, and a check of every message ID up to 165 f
 ## Still open
 - CPU with several matches live at once has not been measured.
 - Not built yet: General topic posts, live board, tables, GitHub Actions posts.
+
+## Added later the same morning
+- Table headers are 3-letter codes (`tableCode` in format.js): ESPN's abbreviation, or the first 3 letters of the short name if ESPN's is not exactly 3 letters (LILL becomes LIL, B04 becomes LEV). Deployed 06:3x EAT.
+- A second replay with the new formats was posted and fully deleted (64 messages).
+- Known issue, left on purpose: see CLAUDE.md.

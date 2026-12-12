@@ -11,7 +11,7 @@ const { ROOT, env: secrets, tg } = require('./lib/tg');
 
 const LIVE = process.argv.includes('--live');
 const MATCHES = [['esp.1', '401882785', 'Athletic Club v Real Madrid'], ['eng.1', '401879216', 'AFC Bournemouth v Hull City']];
-const TICK = 8;                    // real seconds per match minute
+const TICK = 6;                    // real seconds per match minute
 const SPEED = LIVE ? 1 : 8;        // only the rehearsal runs faster
 const LOG = path.join(ROOT, 'data', 'replay_log.jsonl');
 const INTRO = (name) => `🧪 REPLAY TEST — not a live match\n${name}, already played. Sped up: 1 match minute = about ${TICK} seconds.`;
@@ -124,7 +124,7 @@ function liveMatchSoon() {
   fs.writeFileSync(path.join(ROOT, 'data', LIVE ? 'replay_show.txt' : 'replay_rehearsal.txt'), result.flatMap((r) => r.log.map((x) => `${x.time.slice(11, 19)} [${x.thread}] ${x.action} ${x.kind} #${x.message_id}\n${x.text}\n`)).join('\n') + '\nNOTES\n' + notes.join('\n') + '\n');
   console.log(`\nnotes: ${notes.length}\n${notes.join('\n')}\nreal time: ${((Date.now() / 1000 - started) / 60).toFixed(1)} min`);
   if (LIVE) {
-    const r = await tg('GENERAL', 'sendMessage', { chat_id: secrets.TG_OWNER_CHAT_ID, text: '🧪 Replay finished — check the topics.' });
+    const r = await tg('GENERAL', 'sendMessage', { chat_id: secrets.TG_OWNER_CHAT_ID, text: '🧪 Replay 2 finished — check the topics.' });
     console.log('owner told:', r.ok || r.description);
   }
 })().catch((e) => { console.error('STOPPED:', e.message); process.exit(1); });
