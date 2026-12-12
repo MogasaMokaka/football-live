@@ -83,12 +83,22 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Idle leagues are not run: the Clock object keeps a `wake` time per league. After changing matches or fixture settings by hand, run `scripts/start_clock.js`, which clears it.
 
 ## Known issues
-- A Live key-moments message keeps the score it was sent with. If VAR then rules that goal out, its header stays wrong (seen in replay: "Bournemouth 1–2 Hull" at 81'). The goal, HT and FT messages are corrected. Left as is on purpose (owner, 2026-12-12): rare.
+- None open.
+
+## General topic, tables, alerts and daily posts (details in REPORT_PHASE4_6.md)
+- Daily posts run on GitHub Actions (`.github/workflows/daily.yml`, `actions/`), every 15 minutes: whatever is due and not in `daily_posts` is posted. Never send without claiming the key there first. They share format.js, espn.js, table.js and telegram.js with the Worker, so changes there affect both.
+- Repo variables: `DAILY_POSTS` (on/off switch), `DRY_RUN` ("false" = group, anything else = private previews), `START_DAY` (nothing older is posted). `node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 --print` shows posts without sending.
+- A match day is ESPN's US Eastern day: it changes at 07:00 or 08:00 Dar es Salaam time.
+- The Worker has a sixth queue, `general`, for the General bot (big moments, scores board). Other queues are the league bots'.
+- Pinned table: key `table:<league>` in posted_events, posted once ever and then edited. Scores board: key `board:<day>`, one message per match day.
+- The Clock object keeps everything it remembers under `mon`; alert rules are pure logic in `watch.js`. ESPN errors are never alerted directly, only through those rules.
+- While paused, skipped edits keep their text: `/resume` sends those whose message is already in the group. New posts from the pause stay skipped.
+- `GET /results` is a read-only feed for the owner's prediction project (header `X-Results-Token`). Do not change its field names without asking.
 
 ## Progress
 - Phase 1 (setup + read-only checks): DONE 2026-12-12.
 - Phase 2 (topics, D1, live Worker): DONE 2026-12-12.
 - Phase 3 (go live): DONE 2026-12-12. LIVE, DRY_RUN is "false". Mirrored topics, owner commands, sending queue, private alerts. Details in REPORT_PHASE3.md.
 - Phase 3.6 (message improvements, idle reads): DONE 2026-12-12. Details in REPORT_PHASE3_6.md.
+- Phases 4-6 (daily posts, General topic, pinned tables, alerts, break mode, results feed): DONE and live 2026-12-12. Details in REPORT_PHASE4_6.md.
 - NEXT: check the first match report and `sent_log` after the first matches, and measure CPU with several live matches.
-- Not built yet: General topic posts, live board, tables, GitHub Actions posts.
