@@ -107,16 +107,18 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
   const log = console.log, err = console.error; const errors = [];
   console.log = () => {}; console.error = (x) => errors.push(x);
   let idleEspn = 0;
-  for (let now = Math.floor(marks.ko - 100 * 60); now < marks.ft + 40 * 60; now += 60) {
+  // Like the Clock: every 30 seconds while the match is live, every minute otherwise.
+  for (let now = Math.floor(marks.ko - 100 * 60), step = 60; now < marks.ft + 40 * 60; now += step) {
     setNow(now); t2 = now;
     const b = counts.board + counts.summary;
     await onMinute?.(env, now, marks, telegram);
     const io = { now: () => t2, sleep: async (ms) => { t2 += ms / 1000; } };
     const r = await run(() => runLeague(env, league, now, {
       summary: (x) => run(() => runSummary(env, x, now)),
-      kick: (l) => run(() => drain(env, l, io, now + 59, run)),
+      kick: (l) => run(() => drain(env, l, io, now + step - 1, run)),
       report: (x) => run(() => firstReport(env, x, { r: 1, w: 1 }, now)),
     }));
+    step = r.live ? 30 : 60;
     if (r.state === 'idle') idleEspn += counts.board + counts.summary - b;
   }
   console.log = log; console.error = err;

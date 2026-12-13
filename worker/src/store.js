@@ -1,4 +1,5 @@
 // Saves matches and fills the sending queue. Rule: write only when something changed.
+import { LATE } from './format.js';
 import { isDry, tellOwner } from './telegram.js';
 
 export const load = (row) => ({ ...row, state: { n: 0, goals: [], reds: [], seen: [], ...JSON.parse(row.state || '{}') } });
@@ -14,12 +15,13 @@ export function meter(env) {
 }
 
 // Lower number = sent first.
-export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5,
+export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, var: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5,
   moments_edit: 4, big_edit: 1, board: 3, board_edit: 4, table: 4, table_edit: 4, pin: 4 };
 const MIRRORED = new Set(['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']);
 // Big events go to both topics. Each copy has its own key and message ID, so edits and replies reach both.
-export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind)
-  ? [o, { ...o, topic: 'live', key: `${o.key}@live`, target: o.target && `${o.target}@live` }] : [o]));
+// solo: this copy only (the engine sends the Live copy of a goal or red card itself). mark: the Live copy carries the "late" sign.
+export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind) && !o.solo
+  ? [o, { ...o, text: (o.mark && o.action === 'edit' ? LATE : '') + o.text, topic: 'live', key: `${o.key}@live`, target: o.target && `${o.target}@live` }] : [o]));
 
 export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND value='1')";
 
@@ -41,13 +43,17 @@ export async function commit(env, m, before, baseOps, now) {
   const ops = withMirrors(baseOps), dry = isDry(env);
   // Key moments waiting when a half ends move up to the same priority, so they go out just before HT or FT.
   const ends = ops.some((o) => o.kind === 'halftime' || o.kind === 'fulltime');
-  const prio = (o) => (ends && o.kind === 'moments' ? PRIO.halftime : o.prio);
+  // The same before a goal, red card or VAR decision in the Live topic: they get its priority and go first.
+  const urgent = ops.some((o) => o.topic === 'live' && o.action === 'post' && (o.prio ?? PRIO[o.kind]) === 0), up = urgent ? 0 : PRIO.halftime;
+  const prio = (o) => (ends && o.kind === 'moments' ? o.prio ?? PRIO.halftime : o.prio);
   const stmts = ops.map((o) => queueOne(env, o.league || m.league, m.event_id, o, now, prio(o)));
+  for (const x of m.notes || []) stmts.push(noteRow(env, m.league, { event_id: m.event_id, ...x }));
+  m.notes = [];
   if (snapshot(m) !== before) {
     stmts.push(env.DB.prepare('UPDATE matches SET status=?, kickoff_utc=?, home_score=?, away_score=?, clock=?, state=?, updated_at=? WHERE event_id=?')
       .bind(m.status, m.kickoff_utc, m.home_score, m.away_score, m.clock, JSON.stringify(m.state), now, m.event_id));
   }
-  if (ends && !dry) stmts.push(env.DB.prepare("UPDATE posted_events SET prio=? WHERE event_id=? AND kind='moments' AND status='queued'").bind(PRIO.halftime, m.event_id));
+  if ((ends || urgent) && !dry) stmts.push(env.DB.prepare("UPDATE posted_events SET prio=? WHERE event_id=? AND kind='moments' AND status='queued' AND prio>?").bind(up, m.event_id, up));
   if (!stmts.length) return 0;
   const res = await env.DB.batch(stmts);
   const won = ops.filter((_, i) => res[i].results.length);
@@ -56,6 +62,14 @@ export async function commit(env, m, before, baseOps, now) {
   const general = won.filter((o) => o.league).length;
   if (env.usage) env.usage.general += general;
   return won.length - general;
+}
+
+// One line in espn_log, kept for audits.
+const noteRow = (env, league, x) => env.DB.prepare('INSERT INTO espn_log (at, league, event_id, source, text, minute, player, clock, wall) VALUES (?,?,?,?,?,?,?,?,?)')
+  .bind(x.at, league, x.event_id ?? null, x.source, x.text, x.minute ?? null, x.player ?? null, x.clock ?? null, x.wall ?? null);
+export async function logFails(env, league, eventId, fails, now) {
+  if (!fails.length) return;
+  try { await env.DB.batch(fails.map((text) => noteRow(env, league, { at: now, event_id: eventId, source: 'fail', text: text.slice(0, 200) }))); } catch (e) { console.error('not logged:', e.message); }
 }
 
 export async function threads(env, league) {

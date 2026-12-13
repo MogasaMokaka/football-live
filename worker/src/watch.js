@@ -19,6 +19,7 @@ export function watch(w, seen, now, errors) {
       if (x.details && now - x.details >= STUCK) out.push([l, 'ESPN match details have been failing for over 10 minutes. Scores still work, but assists and key moments may be missing.']);
     } else if (v && x.fail && !x.rest && now - x.fail >= FIXTURES) out.push([l, 'The fixture list could not be loaded for over an hour. Matches may be missed.']);
   }
-  if (errors.filter((t) => now - t < 600).length >= SPIKE) out.push(['general', 'Error spike: 5 or more failed runs in the last 10 minutes. See /status for the errors.']);
+  // Minutes with a failure, not failures: the bot runs more often while matches are live.
+  if (new Set(errors.filter((t) => now - t < 600).map((t) => Math.floor(t / 60))).size >= SPIKE) out.push(['general', 'Error spike: failed runs in 5 or more of the last 10 minutes. See /status for the errors.']);
   return out;
 }

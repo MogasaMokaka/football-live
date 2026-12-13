@@ -30,12 +30,22 @@ await test('busy afternoon: goals first, never over 18 a minute, nothing but mom
   assert.equal(q.telegram.refused, 0);
   for (const c of calls) assert.ok(calls.filter((x) => x.now <= c.now && c.now - x.now < 59.5).length <= 18);
   for (let i = 1; i < calls.length; i++) assert.ok(calls[i].now - calls[i - 1].now >= 0.99, 'too fast');
-  const big = calls.findLastIndex((c) => /goal|red/.test(c.text)), other = calls.findIndex((c) => !/goal|red/.test(c.text));
-  assert.ok(big < other, 'something went before a goal');
-  const order = calls.map((c) => (/goal|red/.test(c.text) ? 0 : /ht/.test(c.text) ? 2 : /lineup/.test(c.text) ? 3 : 5));
+  // Main topic goals and red cards, then the Live topic (older moments before their goal), then the rest.
+  const MAIN = q.rows("SELECT telegram_message_id AS id FROM posted_events WHERE kind IN ('goal','red') AND telegram_chat_thread='main'").map((r) => r.id);
+  const shown = [...q.telegram.shown.keys()];
+  assert.deepEqual(shown.slice(0, 10), MAIN.sort((a, b) => a - b));
+  const order = calls.map((c) => (/goal|red|🎙/.test(c.text) ? 0 : /ht/.test(c.text) ? 2 : 3));
   assert.deepEqual(order, [...order].sort());
+  for (let m = 1; m <= 5; m++) { const live = calls.slice(10).map((c) => c.text).filter((t) => t.includes(`m${m}`)); assert.match(live[0], /🎙/, 'Live: moments first'); }
   assert.deepEqual(calls.filter((c) => c.text.includes('🎙')).map((c) => c.text), [1, 2, 3, 4, 5].map((m) => `🎙 m${m} 1–0\n1' a\n2' b`));
   assert.equal(calls.length, 10 + 10 + 10 + 5 + 5); // goals, reds and kick-offs twice, line-ups and joined moments once
+});
+await test('Live topic: moments are never joined across a goal, long lists stay split', async () => {
+  const q = setup(), km = (i, n = 1, o = {}) => post('moments', `a:km:${i}`, `🎙 a${Array.from({ length: n }, (_, k) => `\n${i}' ${k}`).join('')}`, { topic: 'live', ...o });
+  await q.add('a', [km(1)]);
+  await q.add('a', [km(2, 1, { prio: 0 }), { ...post('goal', 'a:goal:1@live', 'GOAL'), topic: 'live', solo: 1 }, km(3, 5, { prio: 0 }), km(4, 2, { prio: 0 })]);
+  await q.go();
+  assert.deepEqual(q.telegram.calls.map((c) => c.text.replace(/\n/g, '/')), ["🎙 a/1' 0/2' 0", 'GOAL', "🎙 a/3' 0/3' 1/3' 2/3' 3/3' 4", "🎙 a/4' 0/4' 1"]);
 });
 await test('a goal arriving while key moments fill the queue goes out at once', async () => {
   const q = setup();

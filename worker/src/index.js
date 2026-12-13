@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { LEAGUES, isCpu, runBoard, runLeague, runSummary, runTable } from './core.js';
+import { LEAGUES, isCpu, runBoard, runLate, runLeague, runSummary, runTable } from './core.js';
 import { firstReport, resultsFeed, webhook } from './control.js';
 import { dispatchDaily, healthReport } from './ops.js';
 import { flush } from './sender.js';
@@ -8,7 +8,9 @@ import { isDry, tellOwner } from './telegram.js';
 import { watch } from './watch.js';
 
 const seconds = () => Math.floor(Date.now() / 1000);
-const nextMinute = () => (Math.floor(Date.now() / 60000) + 1) * 60000;
+const FAST = 30, SLOW = 60; // seconds between two checks: while a match is live, and otherwise
+const nextCheck = (every) => (Math.floor(Date.now() / (every * 1000)) + 1) * every * 1000;
+const LATE_CHECKS = [30 * 60, 2 * 3600]; // after full-time
 const clock = (env) => env.CLOCK.get(env.CLOCK.idFromName('main'));
 const io = { now: () => Date.now() / 1000, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
@@ -20,26 +22,31 @@ export class Runner extends WorkerEntrypoint {
   }
   summary(id) { return runSummary(this.env, id, seconds()); }
   async report(id) { await firstReport(this.env, id, await clock(this.env).usage(), seconds()); }
+  late(id) { return runLate(this.env, id, seconds()); }
   table(league) { return runTable(this.env, league, seconds()); }
   board(clocks, before) { return runBoard(this.env, clocks, before, seconds()); }
   dispatch() { return dispatchDaily(this.env); }
   health(usage) { return healthReport(this.env, usage, seconds()); }
-  startClock() { return clock(this.env).start(); }
+  startClock(recheck) { return clock(this.env).start(recheck); }
 }
 
-// One-per-minute timer. The next alarm is set first, so a failed minute never stops the clock,
+// The timer: every 30 seconds while a match is live, every minute otherwise. At the half minute only leagues with a live
+// match are run; everything else keeps its once-a-minute rhythm. The next alarm is set first, so a failed minute never stops the clock,
 // and one alarm cannot overlap the next.
 export class Clock extends DurableObject {
-  async start() {
+  // recheck: IDs of finished matches to look at once more for late corrections.
+  async start(recheck = []) {
     const mon = (await this.ctx.storage.get('mon')) || {};
-    await this.ctx.storage.put('mon', { ...mon, wake: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])) }); // also makes every league look at the database again and checks every table
+    await this.ctx.storage.put('mon', { ...mon, late: [...(mon.late || []), ...recheck.map((id) => [id, seconds(), 0])], wake: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])) }); // also makes every league look at the database again and checks every table
     const had = await this.ctx.storage.getAlarm();
-    if (!had) await this.ctx.storage.setAlarm(nextMinute());
+    if (!had) await this.ctx.storage.setAlarm(nextCheck(SLOW));
     return { alreadyRunning: !!had, next: new Date(await this.ctx.storage.getAlarm()).toISOString() };
   }
   async usage() { return (await this.ctx.storage.get('usage')) || null; }
+  async report() { const u = await this.usage(); return { ...u, every: (await this.ctx.storage.get('fast')) ? FAST : SLOW }; }
   async alarm() {
-    await this.ctx.storage.setAlarm(nextMinute());
+    const fast = !!(await this.ctx.storage.get('fast'));
+    await this.ctx.storage.setAlarm(nextCheck(fast ? FAST : SLOW));
     try { await this.tick(); } catch (e) {
       console.error('tick failed:', e.message);
       // Reached when even the database is down, so the 30-minute rule is kept here instead.
@@ -49,6 +56,9 @@ export class Clock extends DurableObject {
       await tellOwner(this.env, `⚠️ Football Live: a whole minute failed: ${String(e.message).slice(0, 300)}`);
     }
     // On its own, so it can never hold up or break the minute's matches.
+    const minute = Math.floor(Date.now() / 60000);
+    if (minute === this.minute) return;
+    this.minute = minute;
     try { await this.extras(seconds()); } catch (e) { console.error('extras failed:', e.message); }
   }
   // Every 15 minutes: start the daily posts on GitHub (its own timer is only the backup). At 07:30: the health report.
@@ -89,10 +99,13 @@ export class Clock extends DurableObject {
     // mon is everything the clock remembers: when each league is needed again (wake), which tables are due, the board
     // and what the alerts need. Leagues with nothing on are not run at all, so they cost no D1 reads.
     const mon = { wake: {}, state: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])), board: {}, watch: {}, ...(await this.ctx.storage.get('mon')) };
-    const now = seconds(), { SELF } = this.env;
-    const due = LEAGUES.filter((l) => !(mon.wake[l] > now));
-    const table = LEAGUES.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
-    if (!due.length && !table && !mon.board.live) return;
+    mon.on ??= {}; mon.late ??= []; // on: leagues with a live match
+    const now = seconds(), { SELF } = this.env, minute = Math.floor(now / 60), full = mon.minute !== minute;
+    const due = LEAGUES.filter((l) => !(mon.wake[l] > now) && (full || mon.on[l]));
+    const table = full && LEAGUES.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
+    const late = full && mon.late.find((x) => x[1] <= now); // one late check a minute
+    if (!due.length && !table && !late && !mon.board.live) return;
+    mon.minute = minute;
     const runs = await Promise.allSettled(due.map((l) => SELF.league(l)));
     let r = 0, w = 0, cpu = 0;
     const espn = {}, failed = [], clocks = {}, seen = {};
@@ -109,6 +122,26 @@ export class Clock extends DurableObject {
       if (v.state === 'active' && mon.state[l] !== 'active') (mon.tables[l] ??= []).push(now);
       if (v.ended) (mon.tables[l] ??= []).push(now + 180, now + 900);
       if (v.state !== 'error') mon.state[l] = v.state;
+      if (v.state !== 'error' || v.live) { if (v.live) mon.on[l] = 1; else delete mon.on[l]; }
+      if (v.scored) mon.board.goal = 1;
+      for (const id of v.over || []) mon.late.push(...LATE_CHECKS.map((s) => [id, now + s, 0]));
+    }
+    const fast = Object.keys(mon.on).length > 0;
+    if (fast !== !!(await this.ctx.storage.get('fast'))) {
+      await this.ctx.storage.put('fast', fast);
+      if (fast) await this.ctx.storage.setAlarm?.(nextCheck(FAST)); // the next check was planned a minute ahead
+    }
+    if (late) {
+      mon.late = mon.late.filter((x) => x !== late);
+      try {
+        const r = await SELF.late(late[0]); count(r.usage);
+        if (r.queued) await this.kick(r.league);
+        if (r.general) await this.kick('general');
+      } catch (e) {
+        if (late[2] < 3) mon.late.push([late[0], now + 600, late[2] + 1]); // ESPN failed: three more tries
+        if (isCpu(e)) cpu++;
+        if (!/^ESPN/.test(e.message)) failed.push(['general', `late check ${late[0]}: ${e.message}`]);
+      }
     }
     if (table) {
       mon.tables[table] = mon.tables[table].filter((t) => t > now);
@@ -118,7 +151,8 @@ export class Clock extends DurableObject {
       }
     }
     const live = Object.values(seen).some((v) => v.live);
-    if ((live || mon.board.live) && now - (mon.board.at || 0) >= 290) {
+    // Every 5 minutes, and right after a goal, but never twice within 30 seconds.
+    if ((live || mon.board.live) && now - (mon.board.at || 0) >= (mon.board.goal ? 28 : 290)) {
       try {
         const b = await SELF.board(clocks, mon.board.hash);
         count(b.usage);
@@ -160,7 +194,7 @@ export class Sender extends DurableObject {
 export default {
   async fetch(req, rawEnv, ctx) {
     const env = meter(rawEnv);
-    const res = new URL(req.url).pathname === '/results' ? await resultsFeed(req, env) : await webhook(req, env, () => clock(env).usage(), seconds());
+    const res = new URL(req.url).pathname === '/results' ? await resultsFeed(req, env) : await webhook(req, env, () => clock(env).report(), seconds());
     if (env.usage.r) ctx.waitUntil(clock(env).record(env.usage.r, env.usage.w));
     return res;
   },

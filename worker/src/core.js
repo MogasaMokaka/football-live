@@ -1,10 +1,10 @@
 // One league's minute, and one match's summary. Each is called as its own Worker run.
 import { espnDay, fetchBoard, fetchFixtures, fetchSummary, fetchTable } from './espn.js';
-import { applyBoard, applySummary, makeResult, pickSummaries, reserve } from './engine.js';
+import { applyBoard, applyLate, applySummary, makeResult, pickSummaries, releaseLive, reserve } from './engine.js';
 import { knownCode } from './codes.js';
 import { LEAGUE_NAMES, board, hhmm, kickoffDay } from './format.js';
 import { isDry, tellOwner } from './telegram.js';
-import { alert, commit, enqueue, load, meter, PAUSED, snapshot } from './store.js';
+import { alert, commit, enqueue, load, logFails, meter, PAUSED, snapshot } from './store.js';
 import { parseTable, pinnedTable, rankOf } from './table.js';
 
 export const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
@@ -59,19 +59,22 @@ export async function runLeague(rawEnv, league, now, calls) {
       }
     }
     if (playing.length) {
-      const first = Math.min(...playing.map((m) => m.kickoff_utc));
+      const first = Math.min(...playing.map((m) => m.kickoff_utc)), fails = [];
       try {
-        const board = new Map((await fetchBoard(league, espnDay(first))).map((e) => [e.id, e]));
+        const board = new Map((await fetchBoard(league, espnDay(first), fails)).map((e) => [e.id, e]));
         out.espn = now; out.board = now;
         for (const m of playing) {
           const ev = board.get(m.event_id);
           if (ev) opsOf.set(m, applyBoard(m, ev, now));
         }
       } catch (e) { problem = e; }
+      await logFails(env, league, null, fails, now);
     }
+    out.scored = [...opsOf.values()].flat().some((o) => o.kind === 'goal' || o.kind === 'goal_off'); // the scores board is edited at once
     out.live = matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
     out.clocks = Object.fromEntries(matches.filter((m) => m.status === 'live').map((m) => [m.event_id, m.clock]));
-    out.ended = playing.some((m) => m.state.ftAt === now);
+    out.over = playing.filter((m) => m.state.ftAt === now).map((m) => m.event_id);
+    out.ended = out.over.length > 0;
     const picks = problem ? [] : pickSummaries(matches, now);
     for (const m of picks) reserve(m, now);
     // Everything is saved and the urgent messages are sent before the heavy summary starts.
@@ -88,6 +91,7 @@ export async function runLeague(rawEnv, league, now, calls) {
         const r = await calls.summary(m.event_id);
         out.espn = now; env.usage.r += r.r; env.usage.w += r.w; env.usage.general += r.general; more += r.queued;
         if (r.fail) out.noDetails = r.fail;
+        if (r.scored) out.scored = true;
       } catch (e) { problem ??= new Error(`summary ${m.event_id}: ${e.message}`); if (isCpu(e)) out.cpu = (out.cpu || 0) + 1; }
     }));
     await kick(more);
@@ -112,18 +116,45 @@ const isEspn = (e) => { const yes = e.message.startsWith('ESPN'); if (yes) conso
 export async function runSummary(rawEnv, eventId, now) {
   const env = meter(rawEnv);
   const row = await env.DB.prepare('SELECT * FROM matches WHERE event_id=?').bind(eventId).first();
-  let queued = 0;
+  let queued = 0, scored = false;
   if (!row) return { ...env.usage, queued };
+  const fails = [];
   try {
     const m = load(row), before = snapshot(m);
-    const { ops, result } = applySummary(m, await fetchSummary(m.league, eventId, m.status === 'pre'), now);
+    // A goal waiting for its Live copy gets one short try only.
+    const waiting = [...m.state.goals, ...m.state.reds].some((x) => x.h);
+    let s;
+    try { s = await fetchSummary(m.league, eventId, m.status === 'pre', fails, waiting); } catch (e) {
+      // No details: the Live copies of goals and red cards go out without them.
+      if (waiting) queued = await commit(env, m, before, releaseLive(m, now), now);
+      throw e;
+    }
+    const { ops, result } = applySummary(m, s, now);
+    scored = ops.some((o) => o.kind === 'goal_off');
     queued = await commit(env, m, before, ops, now);
     if (result) await saveResult(env, m, result, now);
   } catch (e) {
+    await logFails(env, row.league, eventId, fails, now);
     if (isEspn(e)) return { ...env.usage, queued, fail: e.message };
     await alert(env, row.league, `summary ${eventId}: ${e.message}`, now);
+    return { ...env.usage, queued };
   }
-  return { ...env.usage, queued };
+  await logFails(env, row.league, eventId, fails, now);
+  return { ...env.usage, queued, scored };
+}
+
+// Half an hour and two hours after full-time: looks for late corrections, edits the messages and the results row.
+export async function runLate(rawEnv, eventId, now) {
+  const env = meter(rawEnv), fails = [];
+  const row = await env.DB.prepare("SELECT * FROM matches WHERE event_id=? AND status='done'").bind(eventId).first();
+  if (!row) return { usage: env.usage, queued: 0 };
+  const m = load(row), before = snapshot(m);
+  try {
+    const { ops, result } = applyLate(m, await fetchSummary(m.league, eventId, false, fails), now);
+    const queued = await commit(env, m, before, ops, now);
+    if (result) await saveResult(env, m, result, now);
+    return { usage: env.usage, league: m.league, queued, general: env.usage.general };
+  } finally { await logFails(env, m.league, eventId, fails, now); }
 }
 
 async function saveResult(env, m, r, now) {

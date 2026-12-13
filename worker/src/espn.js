@@ -1,15 +1,17 @@
 // Fetches ESPN JSON and reduces it to the few fields the engine uses.
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
-async function getText(url) {
+// fails: every failed try is added here, also when the second try works. quick: one short try only.
+async function getText(url, fails = [], quick = false) {
   let last;
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < (quick ? 1 : 2); i++) {
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(12000), headers: { accept: 'application/json' } });
+      const r = await fetch(url, { signal: AbortSignal.timeout(quick ? 9000 : 12000), headers: { accept: 'application/json' } });
       if (r.ok) return await r.text();
       last = new Error('ESPN HTTP ' + r.status);
       await r.body?.cancel();
     } catch (e) { last = new Error('ESPN ' + (e.name === 'TimeoutError' ? 'timeout' : e.message)); }
+    fails.push(last.message);
   }
   throw last;
 }
@@ -64,7 +66,7 @@ export function parseSummary(json) {
     seen.add(x.play.id);
     plays.push({
       id: x.play.id, type: x.play.type?.text || '', t: byName(x.play.team?.displayName),
-      v: x.play.clock?.value ?? x.time?.value ?? 0, d: x.time?.displayValue || '', p: x.play.period?.number ?? 0, people: who(x.play), text: x.text || '',
+      v: x.play.clock?.value ?? x.time?.value ?? 0, d: x.time?.displayValue || '', w: Math.floor(Date.parse(x.play.wallclock) / 1000) || null, p: x.play.period?.number ?? 0, people: who(x.play), text: x.text || '',
     });
   }
   const rosters = {};
@@ -75,7 +77,8 @@ export function parseSummary(json) {
   const stats = {};
   for (const b of json.boxscore?.teams || []) if (b.homeAway) stats[b.homeAway] = Object.fromEntries((b.statistics || []).map((s) => [s.name, s.displayValue]));
   const ht = [home, away].map((t) => t.linescores?.[0]?.displayValue);
-  return { events, plays, rosters, stats, ht: ht.every((x) => x != null) ? ht.map(Number) : null };
+  const score = [home, away].map((t) => t.score);
+  return { events, plays, rosters, stats, ht: ht.every((x) => x != null) ? ht.map(Number) : null, score: score.every((x) => /^\d+$/.test(x ?? '')) ? score.map(Number) : null };
 }
 
 // Most of the ~410 KB summary is odds, news, videos and links. Parsing only the needed sections saves most of the CPU.
@@ -121,5 +124,5 @@ export async function fetchFixtures(league, day) {
   return { list: parseBoard(json), next: known ? days.map((d) => d.slice(0, 10).replace(/-/g, '')).sort().find((d) => d >= day) ?? null : undefined };
 }
 export const fetchTable = async (league) => JSON.parse(await getText(`https://site.api.espn.com/apis/v2/sports/soccer/${league}/standings`));
-export const fetchBoard = async (league, day) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`)));
-export const fetchSummary = async (league, id, withRosters) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`), withRosters);
+export const fetchBoard = async (league, day, fails) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`, fails)));
+export const fetchSummary = async (league, id, withRosters, fails, quick) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`, fails, quick), withRosters);

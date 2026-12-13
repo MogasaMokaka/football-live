@@ -9,6 +9,7 @@ const GAP_MS = 1100;                   // about one message per second in a chat
 const MOMENT_LIFE = 600;               // key moments older than this are dropped
 const MAX_PER_RUN = 3;                 // about 1.3 ms of CPU each (measured), so a run stays well under 10 ms
 const MAX_TEXT = 3800;
+const MAX_LINES = 5, BACKLOG = 60;     // waiting moments are joined up to 5 lines, or freely once they have waited a minute
 const BIG_PER_HOUR = [6, 5, 4];        // big moments in General, by importance: the last places are for the biggest
 
 // Returns the seconds to wait before the next run, or null when there is nothing left to send.
@@ -16,10 +17,11 @@ const BIG_PER_HOUR = [6, 5, 4];        // big moments in General, by importance:
 export async function flush(env, league, io) {
   const start = Math.floor(io.now());
   const [q, recent, hold, bigs] = await env.DB.batch([
+    // Goals, red cards and VAR decisions: the main topic first, then the Live topic in its own order.
     env.DB.prepare(`SELECT q.event_key AS key, q.event_id, q.kind, q.telegram_chat_thread AS topic, q.payload, q.prio, q.target, q.posted_at, q.status, q.sent_at,
         t.telegram_message_id AS target_id, t.status AS target_status, t.target AS joined_to
       FROM posted_events q LEFT JOIN posted_events t ON t.event_key = q.target
-      WHERE q.league=? AND q.status IN ('queued','sending') ORDER BY q.prio, q.id LIMIT 80`).bind(league),
+      WHERE q.league=? AND q.status IN ('queued','sending') ORDER BY q.prio, (q.prio=0 AND q.telegram_chat_thread='live'), q.id LIMIT 80`).bind(league),
     env.DB.prepare('SELECT sent_at FROM posted_events WHERE league=? AND sent_at>?').bind(league, start - 60),
     env.DB.prepare('SELECT value FROM settings WHERE key=?').bind(`hold:${league}`),
     ...(league === 'general' ? [env.DB.prepare("SELECT count(*) AS c FROM posted_events WHERE league='general' AND sent_at>? AND kind='big'").bind(start - 3600)] : []),
@@ -65,11 +67,16 @@ export async function flush(env, league, io) {
   }
   // Key moments: drop old ones, then join what is left into one message per match.
   const perMatch = new Map(), joins = []; // a joined message remembers where its text went
-  for (const x of items.filter((i) => i.kind === 'moments' && !i.gone)) {
+  const lines = (x) => x.text.split('\n').length - 1;
+  for (const x of items) {
+    if (x.gone) continue;
+    // Nothing is joined across a goal or red card of the same match: the order would be lost.
+    if (x.topic === 'live' && x.action !== 'edit' && x.kind !== 'moments') perMatch.delete(x.event_id);
+    if (x.kind !== 'moments') continue;
     if (start - x.posted_at > MOMENT_LIFE) { drop(x, 'dropped'); continue; }
     const first = perMatch.get(x.event_id);
     // A different priority means half-time or full-time stands between them.
-    if (first && first.prio === x.prio && first.text.length + x.text.length < MAX_TEXT) { first.text = joinMoments(first.text, x.text); drop(x, 'merged'); joins.push(env.DB.prepare('UPDATE posted_events SET target=? WHERE event_key=?').bind(first.key, x.key)); } else perMatch.set(x.event_id, x);
+    if (first && first.prio === x.prio && first.text.length + x.text.length < MAX_TEXT && (lines(first) + lines(x) <= MAX_LINES || start - first.posted_at > BACKLOG)) { first.text = joinMoments(first.text, x.text); drop(x, 'merged'); joins.push(env.DB.prepare('UPDATE posted_events SET target=? WHERE event_key=?').bind(first.key, x.key)); } else perMatch.set(x.event_id, x);
   }
   // Merged rows disappear from the queue, so the text they were merged into must be saved in the same step.
   const changed = items.filter((x) => !x.gone && x.kind !== 'moments_edit' && x.text !== JSON.parse(x.payload).text);
@@ -131,7 +138,7 @@ export async function flush(env, league, io) {
         env.DB.prepare('INSERT INTO sent_log (time, league, thread, kind, action, event_key, text, message_id) VALUES (?,?,?,?,?,?,?,?)')
           .bind(new Date(claimedAt * 1000).toISOString(), league, `${x.topic} (${thread[x.topic]})`, x.kind, x.action, x.key, x.text, id ?? null),
       );
-    } else if (r.retry && !r.wait && x.kind === 'moments' && x.prio < 5) {
+    } else if (r.retry && !r.wait && x.kind === 'moments' && x.prio === 2) {
       save.push(mark([x.key], 'dropped')); // a later try would come after the half-time or full-time message
     } else if (r.retry) {
       // Back in the queue, unless paused meanwhile. A 429 also stops this bot for as long as Telegram asks.

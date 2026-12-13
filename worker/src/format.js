@@ -5,6 +5,7 @@ export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'it
 const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const DAR = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', hour: '2-digit', minute: '2-digit' });
+export const LATE = '⏪ '; // ESPN published it late: it is older than what was already shown
 export const teamName = (m, t) => m[`${t}_short`] || m[t];
 // The same match with short codes as names, for messages that get too long.
 const coded = (m) => ({ ...m, home_short: tableCode(m, 'home'), away_short: tableCode(m, 'away') });
@@ -82,9 +83,11 @@ export function lineups(m, rosters) {
 }
 export const notice = (m, what) => `⚠️ ${esc(teamName(m, 'home'))} v ${esc(teamName(m, 'away'))} | ${what}`;
 export const momentsHeader = (m, score) => `<b>🎙 ${title(m, ...score)}</b>`;
+// A VAR decision for the main topic. x.text gives "🖥 VAR: ...".
+export const varNote = (m, x, score, late) => `${late ? LATE : ''}<b>${esc(x.text(m))}</b>\n${title(m, ...score)} | ${x.d}`;
 // One bold header per message, then one line per moment. Each moment's text is a function of the match, so it can use short codes.
 export function moments(m, list, score) {
-  const make = (x) => [momentsHeader(x, score), ...list.map((k) => `${k.d} ${esc(k.text(x))}`)].join('\n');
+  const make = (x) => [momentsHeader(x, score), ...list.map((k) => `${k.d} ${k.late ? LATE : ''}${esc(k.text(x))}`)].join('\n');
   const full = make(m);
   return full.length > MAX_PLAIN ? make(coded(m)) : full;
 }

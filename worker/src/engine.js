@@ -4,6 +4,15 @@ import { isBig } from './table.js';
 
 const FALLBACK = 110;    // seconds half-time and full-time wait for ESPN's details before they are posted without them
 const QUIET_AFTER = 900; // seconds of match time: older events are remembered but not posted (late start, outage)
+// All rules count seconds, never checks, because the time between two checks changes (30 s live, 60 s otherwise).
+const HOT = 170;         // after a goal, red card, half-time or full-time the details are read at every check for this long
+const GONE = 170;        // a goal missing from the board for this long without a VAR text is removed
+const RED_GONE = 55;     // the same for a red card
+const READ_EVERY = 55;   // routine reading of one live match
+const MOMENTS_GAP = 85;  // at least this long between two ordinary key-moment messages of one match
+const HELD = 20;         // a Live copy that never got its details goes out at the next check
+const LINES = 5;         // lines per key-moment message; more lines make a second message
+const hot = (S, now) => (S.hot || 0) > now;
 export const fresh = (s) => ({ n: 0, goals: [], reds: [], seen: [], ...s });
 const op = (kind, action, key, text, o = {}) => ({ kind, action, key, text, topic: 'main', ...o });
 const count = (S, t) => S.goals.filter((g) => !g.off && g.t === t).length;
@@ -14,10 +23,36 @@ function editIfChanged(m, item, before, render, key, kind) {
   const after = render(m, item);
   if (item.q || after === before) return [];
   item.e = (item.e || 0) + 1;
-  return [op(kind + '_edit', 'edit', `${key}:e${item.e}`, after, { target: key, at: F.order(item) })];
+  return [op(kind + '_edit', 'edit', `${key}:e${item.e}`, after, { target: key, at: F.order(item), mark: item.lt, solo: item.h && 1 })];
 }
 const goalKey = (m, g) => `${m.event_id}:goal:${g.n}`;
 const redKey = (m, r) => `${m.event_id}:red:${r.k}`;
+
+// --- the Live topic's order. Goals and red cards go to the main topic at once. Their Live copy is held (item.h) until
+// this check's summary has been read, so older key moments can go out first. S.last is the newest thing shown in Live.
+const position = (a, b) => a.at - b.at || (a.w && b.w ? a.w - b.w : 0) || (a.i || 0) - (b.i || 0);
+const isLate = (S, x) => !!S.last && (x.at < S.last.at || (x.at === S.last.at && !!x.w && !!S.last.w && x.w < S.last.w));
+const shown = (S, x) => { if (!S.last || position(x, S.last) > 0) S.last = { at: x.at, ...(x.w && { w: x.w }) }; };
+const heldItems = (S) => [...S.goals.filter((g) => g.h).map((item) => ({ kind: 'goal', item })), ...S.reds.filter((r) => r.h).map((item) => ({ kind: 'red', item }))]
+  .map((x) => ({ ...x, at: F.order(x.item), w: x.item.w, i: 1e9 }));
+function release(m, S, x) {
+  const { kind, item } = x;
+  delete item.h;
+  if (isLate(S, x)) item.lt = 1;
+  shown(S, x);
+  const text = kind === 'goal' ? F.goal(m, item) : F.red(m, item), key = kind === 'goal' ? goalKey(m, item) : redKey(m, item);
+  return op(kind, 'post', `${key}@live`, (item.lt ? F.LATE : '') + text, { topic: 'live', solo: 1, at: x.at });
+}
+// Without details (ESPN failed): the Live copies go out as they are.
+export const releaseLive = (m, now, age = 0) => heldItems(m.state).filter((x) => now - x.item.h >= age).sort(position).map((x) => release(m, m.state, x));
+
+// Notes for later audits, saved by commit(): when ESPN first showed a goal, in which source.
+function note(m, S, now, source, key, x) {
+  const k = source[0] + key;
+  if ((S.fs ??= []).includes(k)) return;
+  S.fs.push(k);
+  (m.notes ??= []).push({ at: now, source, clock: m.clock || null, ...x });
+}
 
 const byMinute = (a, b) => F.order(a) - F.order(b) || (a.n || 0) - (b.n || 0);
 
@@ -38,6 +73,7 @@ function postFullTime(m, S) {
 function ruleOut(m, S, g, why, now) {
   const before = F.goal(m, g);
   g.off = 1; g.why = why; g.offAt = now; g.o = tally(S);
+  m.home_score = Math.min(m.home_score, g.o[0]); m.away_score = Math.min(m.away_score, g.o[1]);
   if (g.q) return [];
   // Live messages that already showed the score with this goal get a corrected header.
   const wrong = (S.km || []).filter((k) => k.g.includes(g.n)).map((k) => {
@@ -109,10 +145,13 @@ export function applyBoard(m, ev, now) {
   if (first && !late && phase === 'live') {
     ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m), { at: -1 }));
   }
-  if (first) S.due = now + 170;
+  if (first) S.due = now + 85;
+  ops.push(...releaseLive(m, now, HELD));
 
   // --- goals
   const D = ev.details.filter((d) => d.goal);
+  if (ev.homeScore + ev.awayScore) note(m, S, now, 'scoreboard', `${ev.homeScore}-${ev.awayScore}`, { text: `score ${ev.homeScore}-${ev.awayScore}` });
+  for (const d of D) note(m, S, now, 'scoreboard', `${d.t}${d.id}:${d.v}`, { minute: d.d, player: d.name, text: 'goal' });
   const active = S.goals.filter((g) => !g.off);
   const usedD = new Set(), usedG = new Set();
   const tests = [
@@ -127,7 +166,7 @@ export function applyBoard(m, ev, now) {
     if (!g) continue;
     usedD.add(d); usedG.add(g);
     const before = F.goal(m, g);
-    if (d.id && d.id !== g.id) { g.id = d.id; g.name = d.name; delete g.as; delete g.how; delete g.k; S.hot = 3; S.due = now; }
+    if (d.id && d.id !== g.id) { g.id = d.id; g.name = d.name; delete g.as; delete g.how; delete g.k; S.hot = now + HOT; S.due = now; }
     else if (d.id && d.name) g.name = d.name;
     g.v = d.v; g.d = d.d; g.og = d.og; g.pen = d.pen; delete g.miss;
     ops.push(...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal'));
@@ -136,12 +175,13 @@ export function applyBoard(m, ev, now) {
   const recentOff = (t, d) => S.goals.some((g) => g.off && g.t === t && now - g.offAt < 200 && (!d || (g.id === d.id && Math.abs(g.v - d.v) <= 240)));
   const oldOff = (d) => S.goals.some((g) => g.off && g.t === d.t && g.id === d.id && Math.abs(g.v - d.v) <= 240);
   const add = (d) => {
-    const g = { n: ++S.n, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, og: d.og, pen: d.pen };
+    const g = { n: ++S.n, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, og: d.og, pen: d.pen, at: now };
     S.goals.push(g);
     g.s = tally(S);
     if (ev.clock - d.v > QUIET_AFTER) { g.q = 1; return; }
-    ops.push(op('goal', 'post', goalKey(m, g), F.goal(m, g), { at: F.order(g) }));
-    S.hot = 3; S.due = now;
+    g.h = now;
+    ops.push(op('goal', 'post', goalKey(m, g), F.goal(m, g), { at: F.order(g), solo: 1 }));
+    S.hot = now + HOT; S.due = now;
   };
   for (const d of D.filter((x) => !usedD.has(x)).sort(byMinute)) {
     if (recentOff(d.t, d)) continue;                                  // the board is still catching up with VAR
@@ -151,15 +191,18 @@ export function applyBoard(m, ev, now) {
   for (const t of ['home', 'away']) {
     // The score moved before ESPN listed the scorer: post now, fill the name in later.
     while (count(S, t) < score[t] && !recentOff(t)) add({ t, id: null, name: null, v: ev.clock, d: ev.display, og: 0, pen: 0 });
-    // The score went down: look for the VAR text first, give up waiting after 3 checks.
+    // The score went down: look for the VAR text first, give up waiting after 3 minutes.
     const gone = active.filter((g) => g.t === t && !g.off && !usedG.has(g)).reverse();
     for (const g of gone) {
       if (count(S, t) <= score[t]) break;
-      g.miss = (g.miss || 0) + 1; S.hot = 3; S.due = now;
-      if (g.miss > 3) ops.push(...ruleOut(m, S, g, 'gone', now));
+      g.miss ??= now; S.hot = now + HOT; S.due = now;
+      if (now - g.miss >= GONE) ops.push(...ruleOut(m, S, g, 'gone', now));
     }
   }
-  m.home_score = ev.homeScore; m.away_score = ev.awayScore;
+  // ESPN sometimes lists a goal before it raises the score, and lowers the score after we already took a goal off.
+  const real = tally(S), settling = (t) => S.goals.some((g) => g.t === t && !g.off && !g.miss && now - (g.at || 0) < 120);
+  const [hs, as] = ['home', 'away'].map((t, i) => (recentOff(t) ? Math.min(score[t], real[i]) : settling(t) ? Math.max(score[t], real[i]) : score[t]));
+  m.home_score = hs; m.away_score = as;
 
   // --- red cards
   const R = ev.details.filter((d) => d.red);
@@ -177,13 +220,14 @@ export function applyBoard(m, ev, now) {
     r = { k: d.id || `x${d.v}`, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, s: ['home', 'away'].map((t) => S.goals.filter((g) => !g.off && g.t === t && F.order(g) <= F.order(d)).length) };
     S.reds.push(r); usedR.add(r);
     if (ev.clock - d.v > QUIET_AFTER) { r.q = 1; continue; }
-    ops.push(op('red', 'post', redKey(m, r), F.red(m, r), { at: F.order(r) }));
-    S.hot = Math.max(S.hot || 0, 2); S.due = now;
+    r.h = now;
+    ops.push(op('red', 'post', redKey(m, r), F.red(m, r), { at: F.order(r), solo: 1 }));
+    S.hot = now + HOT; S.due = now;
   }
   for (const r of S.reds) {
     if (r.off || usedR.has(r)) continue;
-    r.miss = (r.miss || 0) + 1;
-    if (r.miss < 2) continue;
+    r.miss ??= now;
+    if (now - r.miss < RED_GONE) continue;
     const before = F.red(m, r);
     r.off = 1;
     if (!r.q) ops.push(op('red_off', 'reply', `${redKey(m, r)}:off`, F.redOff(m, r), { target: redKey(m, r), at: F.order(r) }));
@@ -192,11 +236,11 @@ export function applyBoard(m, ev, now) {
 
   // --- half-time and full-time
   if (phase === 'ht') {
-    if (!S.ht) { S.htWait = now; S.due = now; S.hot = 3; }
+    if (!S.ht) { S.htWait = now; S.due = now; S.hot = now + HOT; }
     if (m.status !== 'ft') S.ht = [ev.homeScore, ev.awayScore];
   }
   if (phase === 'ft' && !S.ftAt) {
-    S.ftAt = now; S.due = now; S.hot = 3;
+    S.ftAt = now; S.due = now; S.hot = now + HOT;
     if (now - m.kickoff_utc < 4 * 3600) S.ftWait = now;
   }
   if (S.htWait && now - S.htWait >= FALLBACK) ops.push(postHalfTime(m, S));
@@ -224,33 +268,38 @@ function refreshFullTime(m, S) {
   return [op('fulltime_edit', 'edit', `${m.event_id}:ft:e${S.ftE}`, text, { target: `${m.event_id}:ft`, rich: true, at: 1e6 })];
 }
 
-// Which matches get a summary this minute? Normally one: urgent first, then whoever has waited longest.
-// Matches whose half-time or full-time message is waiting for it go first, up to 3 together.
+// Which matches get a summary at this check? Up to 3, each in its own run: half-time and full-time messages that wait
+// for it first, then goals and red cards, then line-ups, then whoever has waited longest.
+// Routine reading for key moments: up to 3 matches a minute.
 export function pickSummaries(matches, now) {
   const due = [];
   for (const m of matches) {
     const S = m.state;
     if ((S.due || 0) > now) continue;
-    if (m.status === 'pre') { if (!S.lu && m.kickoff_utc - now <= 70 * 60) due.push([2, m]); }
-    else if (m.status === 'live') due.push([S.hot ? 0 : 3, m]);
-    else if (m.status === 'ht') { if (!S.htDone) due.push([1, m]); }
-    else if (m.status === 'ft') due.push([1, m]);
+    if (m.status === 'pre') { if (!S.lu && m.kickoff_utc - now <= 75 * 60) due.push([3, m]); }
+    else if (S.htWait || S.ftWait) due.push([0, m]);
+    else if (m.status === 'live') due.push([hot(S, now) ? 1 : 4, m]);
+    else if (m.status === 'ht') { if (!S.htDone || hot(S, now)) due.push([2, m]); }
+    else if (m.status === 'ft') due.push([2, m]);
   }
   due.sort((a, b) => a[0] - b[0] || (a[1].state.due || 0) - (b[1].state.due || 0));
-  const list = due.map((x) => x[1]), waiting = list.filter((m) => m.state.htWait || m.state.ftWait);
-  return waiting.length ? waiting.slice(0, 3) : list.slice(0, 1);
+  let routine = 3 - matches.filter((m) => now - (m.state.rd || 0) < 50).length;
+  return due.filter(([p]) => p < 4 || routine-- > 0).map((x) => x[1]).slice(0, 3);
 }
 // Set before the fetch, so a failed or killed summary run cannot repeat every minute.
 export function reserve(m, now) {
   const S = m.state;
-  if (S.hot) { S.hot--; S.due = now + (S.hot ? 50 : 170); }
-  else S.due = now + (m.status === 'pre' ? 290 : 170);
+  if (hot(S, now)) { S.due = now + 25; return; }
+  if (m.status === 'live') S.rd = now;
+  S.due = now + (m.status === 'pre' ? 110 : m.status === 'live' ? READ_EVERY : HOT);
 }
 
 const MOMENTS = {
   'Shot On Target': 6, 'Shot Off Target': 5, 'Shot Hit Woodwork': 9, 'Yellow Card': 3, Substitution: 4, 'Start Delay': 2,
   'Deleted After Review': 10, 'VAR - Referee decision cancelled': 8, 'VAR - Referee decision confirmed': 8,
 };
+// These never wait for the next ordinary message.
+const isUrgent = (p) => isMissedPenalty(p) || p.type.startsWith('VAR') || p.type === 'Deleted After Review';
 const isUpgrade = (p) => /^VAR Decision: Card upgraded/i.test(p.text);
 const isMissedPenalty = (p) => /^Penalty/.test(p.type) && !/Scored/.test(p.type);
 // ESPN's text, rewritten with our team names. Team names are added at the end, so call it with the match to show.
@@ -273,7 +322,9 @@ function describe(m, p, S) {
   if (p.type.startsWith('VAR')) {
     // The type name is unreliable ("cancelled" also covers goals given), so only the text counts.
     const t = p.text.replace(/^VAR Decision:\s*/, '').replace(/\.$/, '');
-    if (/^(No )?Goal\b|^Other/i.test(t)) return null;
+    if (/^Goal\b/i.test(t)) { const by = p.people[0]?.name || /\(([^)]+)\)$/.exec(t)?.[1]; // Never before the goal itself has been posted.
+      return by && S.goals.some((g) => !g.off && g.name === by && Math.abs(g.v - p.v) <= 300) ? `🖥 VAR: ${by}'s goal stands` : null; }
+    if (/^No Goal\b|^Other/i.test(t)) return null;
     if (p.t && /^Penalty\b/i.test(t)) return `🖥 VAR: penalty to ${F.teamName(m, p.t)}`;
     if (p.t && /^No Penalty\b/i.test(t)) return `🖥 VAR: no penalty for ${F.teamName(m, p.t)}`;
     if (p.t && p.people[0] && /^No Red Card\b/i.test(t)) return `🖥 VAR: no red card for ${name}${team}`;
@@ -317,8 +368,8 @@ export function applySummary(m, s, now) {
     if (as) g.as = as; else delete g.as;
     const how = { 'Goal - Header': 'header', 'Goal - Volley': 'volley', 'Goal - Free-kick': 'free kick' }[e.type];
     if (how) g.how = how; else delete g.how;
-    if (!as && !g.og && !g.pen && !g.k) incomplete = true; // look once more in case the assist is late
-    g.k = 1;
+    g.k ??= now;
+    if (!as && !g.og && !g.pen && now - g.k < 55) incomplete = true; // keep looking for a minute in case the assist is late
     ops.push(...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal'));
   }
   for (const r of S.reds) {
@@ -333,37 +384,60 @@ export function applySummary(m, s, now) {
     ops.push(...editIfChanged(m, r, before, F.red, redKey(m, r), 'red'));
   }
 
-  // --- key moments
+  // --- key moments and the held Live copies, in match order
   // Nothing from a half may follow that half's half-time or full-time message, so once that is posted they are over.
-  const closing = S.htWait || S.ftWait;
-  if (closing || (m.status === 'live' && now - (S.kmAt || 0) >= 160)) {
+  const closing = S.htWait || S.ftWait, held = heldItems(S);
+  for (const e of s.events) if (e.goal) note(m, S, now, 'details', `${e.t}${e.people[0]?.id}:${e.v}`, { minute: e.d, player: e.people[0]?.name, wall: e.w, text: 'goal' });
+  let lines = [];
+  if (closing || m.status === 'live') {
     const latest = s.plays.reduce((a, p) => Math.max(a, p.v), 0);
     const seen = new Set(S.seen);
-    let picked = [];
-    for (const p of s.plays) {
-      const weight = isMissedPenalty(p) ? 10 : MOMENTS[p.type];
-      if (!weight || seen.has(p.id)) continue;
-      const over = m.status === 'live' && S.ht && F.order(p) <= F.HALF;
-      if (isUpgrade(p) && !over) {
+    // The details can show a goal before the scoreboard does. Later moments wait for that goal, at most 90 seconds.
+    const missing = s.events.filter((e) => e.goal && !S.goals.some((g) => g.t === e.t && Math.abs(g.v - e.v) <= 240)).map((e) => ({ at: F.order(e), w: e.w })).sort(position)[0];
+    if (missing) S.ug ??= now; else delete S.ug;
+    const wait = missing && !closing && now - S.ug < 90 ? missing : null;
+    for (const [i, p] of s.plays.entries()) {
+      if (!(isMissedPenalty(p) || MOMENTS[p.type]) || seen.has(p.id)) continue;
+      // A play that is not worth a line is looked at again every time, because ESPN often rewrites it later.
+      if ((m.status === 'live' && S.ht && F.order(p) <= F.HALF) || latest - p.v > QUIET_AFTER) continue;
+      if (isUpgrade(p)) {
         if (S.reds.some((r) => upgradeOf(p, r))) { S.seen.push(p.id); continue; }
         if (!closing && latest - p.v <= 180) continue; // the red card itself is about to appear: wait for it
       }
-      S.seen.push(p.id);
-      if (over || latest - p.v > 360 || !describe(m, p, S)) continue;
-      const at = F.order(p), sub = p.type === 'Substitution' ? p.t : null;
-      const twin = sub && picked.find((x) => x.sub === sub && x.d === p.d);
-      if (twin) { const one = twin.text; twin.text = (x) => `${one(x)}, ${describe(x, p, S).split(': ')[1]}`; continue; }
-      picked.push({ id: p.id, w: weight, at, i: picked.length, d: p.d, text: (x) => describe(x, p, S), sub });
-      if (at === F.HALF + 1) picked.at(-1).d = "46'"; // a change made during the break
+      if (!describe(m, p, S)) continue;
+      const x = { ids: [p.id], at: F.order(p), w: p.w, i, d: p.d, sub: p.type === 'Substitution' ? p.t : null, urgent: isUrgent(p), p, text: (y) => describe(y, p, S) };
+      if (x.at === F.HALF + 1) x.d = "46'"; // a change made during the break
+      if (wait && position(x, wait) > 0) continue;
+      const twin = x.sub && lines.find((y) => y.sub === x.sub && y.d === x.d);
+      if (twin) { const one = twin.text; twin.text = (y) => `${one(y)}, ${describe(y, p, S).split(': ')[1]}`; twin.ids.push(p.id); continue; }
+      lines.push(x);
     }
-    if (picked.length) {
-      picked = picked.sort((a, b) => b.w - a.w || b.at - a.at).slice(0, 5).sort((a, b) => a.at - b.at || a.i - b.i);
-      S.kmAt = now;
-      const key = `${m.event_id}:km:${picked.at(-1).id}`;
-      S.km = [...(S.km || []).slice(-5), { k: key, g: S.goals.filter((g) => !g.off).map((g) => g.n) }];
-      ops.push(op('moments', 'post', key, F.moments(m, picked, tally(S)), { topic: 'live' }));
-    }
+    if (!closing && !held.length && !lines.some((x) => x.urgent) && now - (S.kmAt || 0) < MOMENTS_GAP) lines = [];
   }
+  if (lines.length) S.kmAt = now;
+  const first = held.length || lines.some((x) => x.urgent) ? { prio: 0 } : {}; // sent like a goal, in this order
+  const live = [];
+  let part = [];
+  const send = () => {
+    for (; part.length; part = part.slice(LINES)) {
+      const some = part.slice(0, LINES), goals = S.goals.filter((g) => !g.off && !g.h), key = `${m.event_id}:km:${some.at(-1).ids.at(-1)}`;
+      S.km = [...(S.km || []).slice(-9), { k: key, g: goals.map((g) => g.n) }];
+      live.push(op('moments', 'post', key, F.moments(m, some, ['home', 'away'].map((t) => goals.filter((g) => g.t === t).length)), { topic: 'live', at: some[0].at, ...first }));
+    }
+  };
+  for (const x of [...lines, ...held].sort(position)) {
+    if (x.item) { send(); live.push(release(m, S, x)); continue; }
+    S.seen.push(...x.ids);
+    x.late = isLate(S, x); shown(S, x);
+    part.push(x);
+    if (!x.p.type.startsWith('VAR')) continue;
+    // VAR decisions also go to the main topic, unless the penalty goal they led to is already there.
+    const after = (y) => !y.q && F.order(y) >= x.at;
+    if (/penalty/i.test(x.p.text) && S.goals.some((g) => g.pen && after(g))) continue;
+    ops.push(op('var', 'post', `${m.event_id}:var:${x.ids[0]}`, F.varNote(m, x, tally(S), [...S.goals, ...S.reds].some((y) => after(y) && F.order(y) > x.at)), { at: x.at }));
+  }
+  send();
+  ops.unshift(...live);
 
   // --- half-time and full-time stats
   const st = F.compactStats(s.stats);
@@ -376,13 +450,22 @@ export function applySummary(m, s, now) {
     ops.push(...(S.ftWait ? [postFullTime(m, S)] : refreshFullTime(m, S)));
     result = makeResult(m, S, s.stats);
     if (st && !incomplete) S.hot = 0;
-    S.due = S.hot ? now + 50 : S.ftAt + 12 * 60;  // one last check for late scorer corrections
+    S.due = hot(S, now) ? now + 25 : S.ftAt + 12 * 60;  // one last check for late scorer corrections
     if (now - S.ftAt >= 11 * 60) m.status = 'done';
-  } else if (S.hot && !incomplete && !S.goals.some((g) => g.miss) && (m.status !== 'ht' || S.htDone)) {
-    S.hot = 0; S.due = now + 170;
+  } else if (hot(S, now) && !incomplete && !S.goals.some((g) => g.miss) && (m.status !== 'ht' || S.htDone)) {
+    S.hot = 0; S.due = now + READ_EVERY;
   }
   ops.push(...bigMoments(m, S));
   return { ops, result };
+}
+
+// Half an hour and two hours after full-time ESPN may have corrected something. Only edits and results, no new posts.
+export function applyLate(m, s, now) {
+  if (s.score) [m.home_score, m.away_score] = s.score;
+  m.status = 'ft';
+  const { ops, result } = applySummary(m, s, now);
+  m.status = 'done';
+  return { ops: ops.filter((o) => o.action !== 'post'), result };
 }
 
 export function makeResult(m, S, stats) {

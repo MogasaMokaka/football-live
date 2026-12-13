@@ -49,7 +49,7 @@ export async function status(env, usage, now) {
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`).join('; ') || restText(rests.results.find((r) => r.key === `rest:${l}`)?.value) || 'none'}`),
     next ? `Next kickoff: ${next.home} v ${next.away}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
     '', `Sent today: ${n((count.post || 0) + (count.reply || 0))} messages and ${n(count.edit)} edits. Waiting: ${waiting.results[0].c}`,
-    '', 'Last ESPN fetch:',
+    '', ...(usage?.every ? [`Checking scores every ${usage.every} seconds${usage.every < 60 ? ' (a match is live)' : ''}`] : []), 'Last ESPN fetch:',
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${usage?.espn?.[l] ? eat(usage.espn[l], DAY_HM) : 'none yet'}`),
     '', usageLine(usage), '', ...errorLines(errors.results),
   ].join('\n');

@@ -136,6 +136,10 @@ async function send(p, html, label) {
   }
 }
 
+// The text is kept for audits. The post is out already, so a problem here must not count as a failed post.
+function keepText(key, html) {
+  try { sql(`UPDATE daily_posts SET text='${html.replace(/'/g, "''")}' WHERE post_key='${key}'`); } catch (e) { console.error(`${key}: text not saved: ${e.message}`); }
+}
 for (const p of wanted) {
   const key = prefix + p.key;
   try {
@@ -147,6 +151,7 @@ for (const p of wanted) {
       const r = await call(env, 'general', 'editMessageText', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: known.open.get(key), ...bodyOf(made.html) });
       if (!r.ok) throw new Error(r.error);
       sql(`DELETE FROM daily_posts WHERE post_key='${key}:open'`);
+      keepText(key, made.html);
       console.log(`${key}: completed`);
       continue;
     }
@@ -159,7 +164,7 @@ for (const p of wanted) {
     const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
     if (!won.length) continue;
     const r = await send(p, html, key);
-    if (r.ok) sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
+    if (r.ok) { sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`); keepText(key, html); }
     else {
       // A clear refusal was certainly not posted, so the next run may try again. No answer at all: never repeated.
       if (!r.unknown) sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);

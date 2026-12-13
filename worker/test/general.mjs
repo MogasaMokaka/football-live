@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import { pause, resultsFeed, resume, status } from '../src/control.js';
 import { LEAGUES, runBoard, runLeague, runTable } from '../src/core.js';
+import { applySummary } from '../src/engine.js';
 import { espnDay } from '../src/espn.js';
 import { commit } from '../src/store.js';
 import { isBig, rankOf } from '../src/table.js';
@@ -67,7 +68,10 @@ await test('VAR: Live messages that showed the wrong score are corrected, others
   const fixed = live.find((t) => /^81' 🧤 António Silva/m.test(t));
   assert.match(fixed, /^<b>🎙 Bournemouth 0–2 Hull<\/b>\n81'/);
   assert.ok(!live.some((t) => t.includes('1–2')));
-  assert.equal(r.sent.filter((x) => x.kind === 'moments_edit').length >= 1, true);
+  // A message posted between the goal and the decision did show it, so its first line is corrected.
+  const m = { event_id: 'x', league: 'eng.1', home: 'H', away: 'A', status: 'live', kickoff_utc: 0, home_score: 1, away_score: 0, state: { n: 1, goals: [{ n: 1, t: 'home', id: '5', name: 'P', v: 600, d: "10'", s: [1, 0], at: 0 }], reds: [], seen: [], km: [{ k: 'x:km:1', g: [] }, { k: 'x:km:2', g: [1] }] } };
+  const { ops } = applySummary(m, { events: [], plays: [{ id: '9', type: 'Deleted After Review', t: 'home', v: 600, d: "10'", people: [{ name: 'P' }], text: 'GOAL OVERTURNED' }], rosters: {}, stats: {} }, 700);
+  assert.deepEqual(ops.filter((o) => o.kind === 'moments_edit').map((o) => [o.target, o.text]), [['x:km:2', '<b>🎙 H 0–0 A</b>']]);
 });
 await test('VAR correction reaches a Live message that was joined into another one', async () => {
   const q = setup(), m = { event_id: 'a', league: 'eng.1', state: {} }, same = JSON.stringify([undefined, undefined, undefined, undefined, {}]);
@@ -221,7 +225,7 @@ await test('health report: counts, delay, limits, GitHub runs', async () => {
   const ko = day0 + 50000, iso = new Date(ko * 1000).toISOString();
   q.exec(game('7', 'eng.1', 'Leeds', 'Hull', ko, 'done', 2, 0) + `UPDATE matches SET state='{"goals":[{"n":1,"d":"9''","w":${ko + 500}},{"n":2,"d":"80''","w":${ko + 900}},{"n":3,"d":"81''","w":${ko + 99000}}],"reds":[]}';`);
   for (const [k, at] of [['7:goal:1', ko + 540], ['7:goal:2', ko + 1020], ['7:goal:3', ko + 1100]]) { q.exec(`INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, posted_at, sent_at) VALUES ('${k}','7','eng.1','goal','main','sent',0,${at})`); q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal','post','t')`); }
-  q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal_edit','edit','t'); INSERT INTO daily_posts VALUES ('A1','eng.1',5,${ko}),('preview:A1','eng.1',5,${ko})`);
+  q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal_edit','edit','t'); INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES ('A1','eng.1',5,${ko}),('preview:A1','eng.1',5,${ko})`);
   const r = await healthReport({ ...q.env, GH_DISPATCH_TOKEN: 't' }, { r: 250000, w: 900, cpu: 2, peak: { r: { h: 15, c: 90000 }, w: { h: 15, c: 400 } } }, now);
   const text = q.telegram.calls.at(-1).text; assert.ok(r.ok);
   for (const x of [/Premier League: 4 new, 1 edits/, /General: 0 new/, /Errors: none/, /2 run\(s\) stopped/, /250,000 \(5% of the free limit\), busiest hour 18:00 with 90,000/, /900 \(under 1%\)/, /average 80 s over 2, slowest 2 min 0 s \(Leeds v Hull, 80'\)/, /96 OK, 1 failed/, /expires in 10 days/]) assert.match(text, x);

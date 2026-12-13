@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const ROOT = path.join(import.meta.dirname, '..'), IN = path.join(ROOT, 'data', 'audit');
-const read = (f) => JSON.parse(fs.readFileSync(path.join(IN, f), 'utf8'));
+// AUDIT_DIR: another folder with the bot's records, such as a replay (see audit_replay.mjs). ESPN's data stays the same.
+const BOT = process.env.AUDIT_DIR ? path.resolve(process.env.AUDIT_DIR) : IN;
+const read = (f) => JSON.parse(fs.readFileSync(path.join(f.startsWith('espn/') ? IN : BOT, f), 'utf8'));
 // The engine's private functions, from an unchanged copy with one extra export line.
 const src = path.join(ROOT, 'worker', 'src'), copy = path.join(IN, 'engine_copy.mjs');
 fs.writeFileSync(copy, fs.readFileSync(path.join(src, 'engine.js'), 'utf8').replace(/from '\.\/(\w+\.js)'/g, (_, f) => `from '${pathToFileURL(path.join(src, f)).href}'`) + '\nexport { describe, MOMENTS, isMissedPenalty, isUpgrade };\n');
@@ -22,6 +24,8 @@ const byKey = new Map(posts.map((p) => [p.event_key, p])), log = new Map(sent.ma
 const stat = (l) => { const s = [...l].sort((x, y) => x - y), q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]; return s.length ? { n: s.length, median: q(0.5), avg: Math.round(s.reduce((x, y) => x + y, 0) / s.length), p90: q(0.9), worst: s.at(-1), best: s[0] } : { n: 0 }; };
 const rows = {}; // type -> [{a,b,c,live,label}]
 const push = (type, x) => (rows[type] ??= []).push(x);
+const playPost = new Map(); // ESPN play -> when the bot saw it
+let marked = 0;             // lines with the "published late" sign
 const inversions = [], missing = [], bad = [], unmatched = [], late = [];
 
 for (const m of matches) {
@@ -38,7 +42,7 @@ for (const m of matches) {
 
   // Every message in the Live topic as a list of events, for order and completeness.
   const stream = [];
-  const put = (key, at, w, label) => { const p = byKey.get(`${key}@live`); if (p?.sent_at) stream.push({ c: p.sent_at, id: p.telegram_message_id, at, w, label }); };
+  const put = (key, at, w, label) => { const p = byKey.get(`${key}@live`); if (p?.sent_at) stream.push({ flag: /^(<s>)?⏪/.test(log.get(p.event_key)?.text || ''), c: p.sent_at, id: p.telegram_message_id, at, w, label }); };
   put(`${id}:ko`, -1, first('Kickoff'), 'kick-off'); put(`${id}:ht`, HALF, first('Halftime'), 'half-time'); put(`${id}:ft`, 1e6, first('End Regular Time'), 'full-time');
 
   // --- goals
@@ -83,13 +87,14 @@ for (const m of matches) {
   for (const p of posts.filter((x) => x.event_id === id && x.kind === 'moments')) {
     const t = unesc((log.get(p.event_key)?.text || '').replace(/<[^>]+>/g, '')).split('\n').slice(1);
     for (const l of t) {
-      const min = l.split(' ')[0], body = l.slice(min.length + 1), parts = body.startsWith('🔄') ? body.split(/(?=⬆️)/).slice(1).map((x) => ({ icon: '🔄', who: x.replace('⬆️ ', '').split(' ⬇️')[0] })) : [{ icon: [...body][0], who: body.slice([...body][0].length).trim() }];
+      const min = l.split(' ')[0], flag = l.includes(' ⏪ '), body = l.slice(min.length + 1).replace('⏪ ', ''), parts = body.startsWith('🔄') ? body.split(/(?=⬆️)/).slice(1).map((x) => ({ icon: '🔄', who: x.replace('⬆️ ', '').split(' ⬇️')[0] })) : [{ icon: [...body][0], who: body.slice([...body][0].length).trim() }];
       for (const part of parts) {
         const score = (x) => ([...x.text][0] === part.icon ? (part.icon === '🔄' ? (x.text.includes(`⬆️ ${part.who} `) ? 2 : 0) : x.text === body ? 3 : x.p.people[0] && body.includes(x.p.people[0].name) ? 2 : part.icon === '🖥' || part.icon === '❌' ? 1 : 0) : 0) - (x.p.d && order({ d: min }) !== x.at && !(min === "46'" && x.at === HALF + 1) ? 0.5 : 0);
         const best = worth.filter((x) => !taken.has(x)).map((x) => [score(x), x]).filter(([n, x]) => n >= 1 && Math.abs(order({ d: min }) - x.at) <= 300).sort((x, y) => y[0] - x[0])[0]?.[1];
         const label = `${min} ${part.icon} ${part.who}`;
-        if (best) { taken.set(best, p); const type = best.p.type.startsWith('VAR') || part.icon === '🚫' ? 'moment: VAR' : 'key moment'; push(type, { a: best.w, b: p.posted_at, c: p.sent_at, label: `${name} ${label}` }); if (best.text !== body && parts.length === 1) unmatched.push(`text changed later: ${name} posted "${l}" | ESPN now "${best.p.d} ${best.text}"`); } else unmatched.push(`no ESPN play any more: ${name} ${hms(p.sent_at)} "${min} ${part.icon} ${part.who}"`);
-        stream.push({ c: p.sent_at, id: p.telegram_message_id, at: best ? best.at : order({ d: min }), w: best?.w, label });
+        if (flag) marked++;
+        if (best) { taken.set(best, p); playPost.set(best.p.id, p.posted_at); const type = best.p.type.startsWith('VAR') || part.icon === '🚫' ? 'moment: VAR' : 'key moment'; push(type, { a: best.w, b: p.posted_at, c: p.sent_at, label: `${name} ${label}` }); if (best.text !== body && parts.length === 1) unmatched.push(`text changed later: ${name} posted "${l}" | ESPN now "${best.p.d} ${best.text}"`); } else unmatched.push(`no ESPN play any more: ${name} ${hms(p.sent_at)} "${min} ${part.icon} ${part.who}"`);
+        stream.push({ c: p.sent_at, id: p.telegram_message_id, at: best ? best.at : order({ d: min }), w: best?.w, label, flag });
       }
     }
   }
@@ -99,7 +104,7 @@ for (const m of matches) {
   stream.sort((x, y) => x.c - y.c || x.id - y.id);
   let top = null;
   for (const x of stream) {
-    if (top && x.w && top.w && x.w < top.w - 1 && x.id !== top.id) inversions.push({ name, x, top, gap: top.w - x.w });
+    if (top && x.w && top.w && x.w < top.w - 1 && x.id !== top.id && !x.flag) inversions.push({ name, x, top, gap: top.w - x.w });
     if (!top || (x.w || 0) > (top.w || 0)) top = x;
     const ht = byKey.get(`${id}:ht@live`), ft = byKey.get(`${id}:ft@live`);
     if (ht && x.at < HALF && x.at >= 0 && x.id > ht.telegram_message_id) late.push(`${name}: ${x.label} after HT`);
@@ -133,11 +138,11 @@ if (on('delays')) {
     if (t === 'assist edit') console.log('   after the goal post:', JSON.stringify(stat(l.map((x) => x.after))));
   }
 }
-if (on('order')) { console.log(`\n=== OUT OF ORDER: ${inversions.length}`); for (const { name, x, top, gap } of inversions) console.log(`${hms(x.c)} ${name}: "${x.label}" (${hms(x.w)}) after "${top.label}" (${hms(top.w)}), ${gap}s`); console.log(`\n=== AFTER HT/FT: ${late.length}\n${late.join('\n')}`); }
+if (on('order')) { console.log(`\n=== OUT OF ORDER without a sign: ${inversions.length} (lines marked as published late: ${marked})`); for (const { name, x, top, gap } of inversions) console.log(`${hms(x.c)} ${name}: "${x.label}" (${hms(x.w)}) after "${top.label}" (${hms(top.w)}), ${gap}s`); console.log(`\n=== AFTER HT/FT: ${late.length}\n${late.join('\n')}`); }
 if (on('missing')) {
   const text = missing.filter((x) => typeof x === 'string'), obj = missing.filter((x) => x.kind);
   console.log(`\n=== MISSING goals/reds: ${text.length}\n${text.join('\n')}\n\n=== KEY MOMENTS never posted: ${obj.length}`);
   for (const k of new Set(obj.map((x) => x.kind))) { const l = obj.filter((x) => x.kind === k), all = rows['key moment'].length; console.log(`${k}: ${l.length}`); if (!['booking', 'save'].includes(k) || process.argv[3] === 'full') for (const x of l) console.log(`   ${x.name} ${x.d} ${x.text} (${x.w ? hms(x.w) : '?'})`); }
 }
 if (on('check')) { console.log(`\n=== CHECKS: ${bad.length}\n${bad.join('\n')}\n\n=== LINES THAT DIFFER FROM ESPN NOW: ${unmatched.length}\n${unmatched.join('\n')}`); }
-export { rows, missing, inversions, bad, posts, sent, matches, stat, hms, plain, log, byKey };
+export { playPost, marked, rows, missing, inversions, bad, posts, sent, matches, stat, hms, plain, log, byKey };

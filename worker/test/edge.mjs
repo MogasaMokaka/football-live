@@ -60,8 +60,10 @@ await test('corrections reach both topics: changed scorer, red card taken back, 
   const wrong = await replay(...ID, { mutate: (e, now) => { const d = scoring(e)[0]; if (d) { first ??= now; if (now - first < 240) d.athletesInvolved = [{ id: '999', displayName: 'Wrong Player' }]; } } });
   const red = await replay('esp.1', '401882785', { mutate: (e, now, k) => { if (now > k.ko + 45 * 60) { const c = e.competitions[0]; c.details = c.details.filter((d) => !d.redCard); } } });
   const vAR = await replay('eng.1', '401879216');
+  const same = (r) => { const end = finalTexts(r.log); for (const k of r.posted.filter((p) => ['goal', 'red'].includes(p.kind) && !p.event_key.endsWith('@live')).map((p) => p.event_key)) assert.equal(end.get(`${k}@live`)?.replace('⏪ ', ''), end.get(k), k); };
   for (const r of [wrong, red, vAR]) {
-    for (const k of ['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']) {
+    same(r); // the Live copy is sent a moment later, so it may start with the assist, but both end the same
+    for (const k of ['kickoff', 'goal_off', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']) {
       assert.deepEqual(live(r, k).map((x) => [x.text, x.action, x.target]), dry(r, k).map((x) => [x.text, x.action, x.target && x.target + '@live']), k);
     }
   }
