@@ -25,9 +25,9 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Backups: football-data.org free (delayed results/tables), TheSportsDB free (badges, optional).
 
 ### Live engine
-- Cloudflare Worker, one run per league per minute. The timer is a Durable Object alarm, not a cron: the account's 5 free cron slots belong to other projects (do not touch them).
-- Light scoreboard every minute for score, goals, red cards, KO/HT/FT.
-- The heavy summary (~430 KB) is fetched only when needed: lineups ~1h before KO, after a goal (assist text), at HT/FT, and every 2-3 min for key moments.
+- Cloudflare Worker, one run per league every 30 s while it has a live match, every 60 s otherwise. The timer is a Durable Object alarm, not a cron: the account's 5 free cron slots belong to other projects (do not touch them).
+- Light scoreboard at every check for score, goals, red cards, KO/HT/FT.
+- The heavy summary (~430 KB) is fetched only when needed: lineups ~1h before KO, after a goal (assist text), at HT/FT, and about once a minute for key moments (up to 3 matches per league per minute).
 - Non-live posts (morning fixtures, nightly results, round summaries, top scorers) run on GitHub Actions (public repo).
 
 ### Database: Cloudflare D1
@@ -40,6 +40,8 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Telegram rich messages for lineups, HT, FT and daily posts. Goal alerts are ordinary messages so the notification shows everything: "⚽ GOAL! <team>", score with the scoring side bold, minute and scorer, then "🅰️ <assist>" by edit.
 - Key moments: one bold match header per message, then one line per moment starting with the minute. Icons: 🧤 save, 😮 near miss, 🥅 woodwork, 🔄 sub (⬆️ in ⬇️ out), 🟨 booking, 🚑 injury.
 - VAR ruled-out goal = reply "🚫 NO GOAL!" + original edited to strikethrough and "❌ Ruled out by VAR". Scorer corrections = edit.
+- Live topic order: older key moments, then the goal / red card, then newer ones. Anything older than what Live already shows carries ⏪.
+- VAR decisions (penalty, no penalty, no red card, goal stands) go to the main topic too (kind `var`), with goal priority.
 - Nothing from a half is posted after that half's HT/FT message.
 - No duplicate posts ever. No prediction picks in this group.
 
@@ -56,6 +58,8 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Commentary `play.id` is not unique: a foul and its free kick share one. `sequence` is unique within a response.
 - Abbreviations repeat across leagues (BRE = Brentford and Brest). Use team IDs as keys.
 - Names inside ESPN text differ from `displayName` (Malaga/Málaga, Hamburger SV/Hamburg SV). Build names from `displayName`.
+- ESPN's scoreboard is cached for up to about 10 s, so checking faster than that gains nothing.
+- ESPN itself needs about 1 minute for goals and nearly 2 for key moments.
 - Parse at most one summary per Worker run; give each league its own run.
 - Telegram allows about 20 messages per minute in one group.
 
@@ -77,6 +81,11 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - `scripts/replay_show.js` replays finished matches into the group with the Worker's own code and an in-memory database (rehearsal unless `--live`). `scripts/replay_cleanup.js --live` deletes what it posted (IDs in `data/replay_log.jsonl`). Run neither during matches.
 - `scripts/test_queue_live.js` posts real test messages in the group and deletes them. Do not run it during matches.
 - ESPN goal clocks are capped at 45'/90' in stoppage time, so sort with `order()` in format.js, which uses the displayed minute. Half-time subs are shown as 45' with period 2; we show 46'.
+- The Live copy of a goal or red card is held (`item.h` in the match state) until that check's summary is read (`release` in engine.js). If ESPN fails it goes out at once (`releaseLive`). `S.last` is the newest thing Live shows; it decides about ⏪.
+- Never write rules that count checks, only seconds: the time between checks changes (30 s / 60 s).
+- Late corrections: the Clock keeps `mon.late` (30 min and 2 h after full-time) and calls `runLate`: edits and the results row only, never new posts. By hand: `node scripts/start_clock.js <event ID>`.
+- Table `espn_log`: first sight of each goal per source, and failed ESPN requests. `daily_posts.text` keeps the texts of daily posts.
+- Audits: `scripts/audit_export.js`, `audit_analyze.mjs`, `audit_general.mjs`, `audit_details.mjs`. `audit_replay.mjs <src folder> <output folder> 105` replays an exported day through the code. Run it after changes to engine, sender or Clock.
 - HT and FT wait for that minute's summary (`htWait`/`ftWait`), so the half's last key moments go first. If ESPN fails, they are posted after about 2 minutes without stats, and the stats are added by edit. Up to 3 such summaries run at once per league.
 - A VAR card upgrade is written into the red card message (edit), never posted after it.
 - All ordinary messages use parse_mode HTML, so every name must go through `esc()`.
@@ -90,7 +99,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Repo variables: `DAILY_POSTS` (on/off switch), `DRY_RUN` ("false" = group, anything else = private previews), `START_DAY` (nothing older is posted). `node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 --print` shows posts without sending.
 - A match day is ESPN's US Eastern day: it changes at 07:00 or 08:00 Dar es Salaam time.
 - The Worker has a sixth queue, `general`, for the General bot (big moments, scores board). Other queues are the league bots'.
-- Pinned table: key `table:<league>` in posted_events, posted once ever and then edited. Scores board: key `board:<day>`, one message per match day.
+- Pinned table: key `table:<league>` in posted_events, posted once ever and then edited. Scores board: key `board:<day>`, one message per match day, edited every 5 min and right after a goal (30 s apart at least).
 - The Clock object keeps everything it remembers under `mon`; alert rules are pure logic in `watch.js`. ESPN errors are never alerted directly, only through those rules.
 - While paused, skipped edits keep their text: `/resume` sends those whose message is already in the group. New posts from the pause stay skipped.
 - `worker/src/ops.js`: the Clock starts the daily-posts workflow every 15 minutes through the GitHub API (needs the Worker secret `GH_DISPATCH_TOKEN`; without it nothing is started and GitHub's own cron is the only timer), and sends the owner a private health report at 07:30. Both run in the Clock's `extras()`, outside the match minute.
@@ -103,4 +112,6 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Phase 3 (go live): DONE 2026-12-12. LIVE, DRY_RUN is "false". Mirrored topics, owner commands, sending queue, private alerts. Details in REPORT_PHASE3.md.
 - Phase 3.6 (message improvements, idle reads): DONE 2026-12-12. Details in REPORT_PHASE3_6.md.
 - Phases 4-6 (daily posts, General topic, pinned tables, alerts, break mode, results feed): DONE and live 2026-12-12. Details in REPORT_PHASE4_6.md.
-- NEXT: check the first match report and `sent_log` after the first matches, and measure CPU with several live matches.
+- Audit of the first matchday: DONE 2026-12-13. REPORT_AUDIT_2026-12-12.md.
+- Fix round after the audit (Live order, 30 s checks, faster moments, late corrections, records): DONE and live 2026-12-13, 06:23. REPORT_FIX_2026-12-13.md.
+- NEXT: check CPU and `espn_log` after a busy matchday; then decide about 20 s checks and about taking goals from the summary.
