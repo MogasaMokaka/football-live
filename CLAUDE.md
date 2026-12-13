@@ -114,4 +114,4 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Phases 4-6 (daily posts, General topic, pinned tables, alerts, break mode, results feed): DONE and live 2026-12-12. Details in REPORT_PHASE4_6.md.
 - Audit of the first matchday: DONE 2026-12-13. REPORT_AUDIT_2026-12-12.md.
 - Fix round after the audit (Live order, 30 s checks, faster moments, late corrections, records): DONE and live 2026-12-13, 06:23. REPORT_FIX_2026-12-13.md.
-- NEXT: check CPU and `espn_log` after a busy matchday; then decide about 20 s checks and about taking goals from the summary.
+- NEXT: audit 13 December: confirm the 30 s checks in a real match (`posted_at` and `espn_log.at` on half minutes) and that `daily_posts.text` is filled; neither was seen live yet. Check CPU and `espn_log` after a busy matchday; then decide about 20 s checks and about taking goals from the summary.

@@ -86,7 +86,11 @@ CPU: each match details run and league check is still its own run, so the 10 ms 
 
 - 06:24: `/status` answers. CPU 4 ms.
 - 06:25: late check 7 ms, sending 6 ms, league checks 0–2 ms.
-- Daily posts at 08:00 and the 30-second checks during Lazio v Roma: see the end of this report.
+
+Not checked yet, left for the audit of 13 December:
+- The 30-second checks in a real match. In `espn_log` and `posted_events` (`posted_at`), times should fall on both the full and the half minute. The owner looks at `/status` during Lazio v Roma (14:30): it should say "Checking scores every 30 seconds".
+- The saved text of the daily posts (`daily_posts.text`), first due at 08:00.
+- CPU with several live matches.
 
 ## Known limits
 
