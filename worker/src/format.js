@@ -6,6 +6,11 @@ const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const DAR = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', hour: '2-digit', minute: '2-digit' });
 export const LATE = '⏪ '; // ESPN published it late: it is older than what was already shown
+// Puts the late sign on a finished text: after the heading tag of a rich message, on every line of key moments, else in front.
+export function markLate(text, kind) {
+  if (kind === 'moments') return text.split('\n').map((l, i) => (i && !/^\S+ ⏪ /.test(l) ? l.replace(' ', ` ${LATE}`) : l)).join('\n');
+  return text.replace(/^(<h3>)?(?:⏪ )?/, `$1${LATE}`);
+}
 export const teamName = (m, t) => m[`${t}_short`] || m[t];
 // The same match with short codes as names, for messages that get too long.
 const coded = (m) => ({ ...m, home_short: tableCode(m, 'home'), away_short: tableCode(m, 'away') });

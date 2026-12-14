@@ -83,6 +83,13 @@ async function logDry(env, league, ops, now) {
     .bind(time, league, `${o.topic} (${thread[o.topic]})`, o.action, o.key, o.target || null, o.text)));
 }
 
+// Records an error without telling anyone.
+export async function logError(env, league, text, now) {
+  const clean = String(text).slice(0, 500);
+  console.error(`[${league}] ${clean}`);
+  await env.DB.prepare(`INSERT INTO errors (key, league, text, first_at, last_at, alerted_at) VALUES (?1,?2,?3,?4,?4,?4)
+    ON CONFLICT (key) DO UPDATE SET count=count+1, text=?3, last_at=?4`).bind(`log:${league}:${clean.replace(/\d+/g, '#').slice(0, 200)}`, league, clean, now).run();
+}
 // Records an error and tells the owner privately, at most once per 30 minutes for the same error.
 export async function alert(env, league, text, now) {
   const clean = String(text).replace(/\d{6,}:[\w-]{20,}/g, '***').slice(0, 500);

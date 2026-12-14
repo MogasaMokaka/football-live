@@ -20,7 +20,7 @@ export async function runLeague(rawEnv, league, now, calls) {
   try {
     const [active, waiting] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM matches WHERE league=? AND status IN ('pre','live','ht','ft') AND kickoff_utc BETWEEN ? AND ?").bind(league, now - 5 * 3600, now + 75 * 60),
-      env.DB.prepare("SELECT 1 FROM posted_events WHERE league=? AND status IN ('queued','sending') LIMIT 1").bind(league),
+      env.DB.prepare("SELECT 1 FROM posted_events WHERE league=? AND status IN ('queued','sending','checking') LIMIT 1").bind(league),
     ]);
     let problem = null;
     // Wakes the league's sender. It works on its own, so this never waits for Telegram.

@@ -30,7 +30,11 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
   const t = { shown: new Map(), calls: [], refused: 0, owner: [], id: 100 };
   t.handle = (url, body) => {
     const method = url.split('/').pop(), bot = url.split('/bot')[1].split('/')[0], now = clock();
-    if (body.chat_id === 'OWNER') { t.owner.push(body.text); return { ok: true, result: { message_id: 1 } }; }
+    if (body.chat_id === 'OWNER' && method !== 'forwardMessage') { t.owner.push(body.text); return { ok: true, result: { message_id: 1 } }; }
+    if (method === 'forwardMessage') { // the existence check: a bot sees only its own messages
+      const bad = refuse(method, body, t), m = t.shown.get(body.message_id);
+      return bad || (m && (m.bot === undefined || m.bot === bot) ? { ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" } : { ok: false, error_code: 400, description: 'Bad Request: message to forward not found' });
+    }
     const bad = refuse(method, body, t) || (t.calls.filter((c) => c.bot === bot && now - c.now < 60).length >= 20 ? { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 30 } } : null);
     if (bad) { t.refused++; return bad; }
     if (method === 'pinChatMessage') { t.calls.push({ bot, now, method, ...body }); return t.shown.has(body.message_id) ? { ok: true, result: true } : { ok: false, error_code: 400, description: 'Bad Request: message to pin not found' }; }
@@ -38,10 +42,11 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
     t.calls.push({ bot, now, method, text, ...body });
     if (method === 'editMessageText') {
       if (!t.shown.has(body.message_id)) return { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' };
+      if (t.shown.get(body.message_id).text === text) return { ok: false, error_code: 400, description: 'Bad Request: message is not modified' };
       t.shown.get(body.message_id).text = text;
       return { ok: true, result: { message_id: body.message_id } };
     }
-    t.shown.set(++t.id, { thread: body.message_thread_id, text, reply: body.reply_parameters?.message_id });
+    t.shown.set(++t.id, { bot, thread: body.message_thread_id, text, reply: body.reply_parameters?.message_id });
     return { ok: true, result: { message_id: t.id } };
   };
   return t;

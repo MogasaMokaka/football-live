@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/cut.mjs && node test/queue.mjs && node test/clock.mjs && node test/live.mjs && node test/general.mjs && node test/daily.mjs && node test/edge.mjs && node test/replay.mjs all",
+    "test": "node test/cut.mjs && node test/queue.mjs && node test/outage.mjs && node test/clock.mjs && node test/live.mjs && node test/general.mjs && node test/daily.mjs && node test/edge.mjs && node test/replay.mjs all",
     "deploy": "npm test && wrangler deploy",
     "tail": "wrangler tail --format json"
   },

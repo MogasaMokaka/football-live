@@ -71,12 +71,12 @@ await test('429: waits as long as Telegram asks, then sends the goal with its ne
   now += 40; await q.go();
   assert.deepEqual(q.telegram.calls.map((c) => [c.method, c.text]), [['sendMessage', 'GOAL + assist'], ['sendMessage', 'GOAL + assist']]);
 });
-await test('connection lost while sending: never repeated, owner told', async () => {
-  const q = setup(); const real = globalThis.fetch; let n = 0;
+await test('connection lost while sending, message not in the group: sent again once, with the late sign', async () => {
+  const q = setup(); await q.add('z', [post('table', 'z')]); await q.go(); now += 60; const real = globalThis.fetch; let n = 0;
   globalThis.fetch = async (u, i) => { if (!u.includes('/botG/') && n++ === 0) throw new Error('reset'); return real(u, i); };
-  await q.add('a', [post('goal', 'a:goal:1')]); await q.go(); now += 60; await q.go();
-  const to = (id) => q.telegram.calls.filter((c) => c.chat_id === id).length;
-  assert.equal(to('GROUP'), 1); assert.equal(to('42'), 1); // two copies were due: one arrived, one is unknown
+  await q.add('a', [post('goal', 'a:goal:1')]); await q.go(); now += 130; await q.go(); now += 300; await q.go();
+  assert.deepEqual([...q.telegram.shown.values()].filter((x) => x.thread).map((x) => x.text), ['z', 'a:goal:1', '⏪ a:goal:1']);
+  assert.equal(q.telegram.calls.filter((c) => c.chat_id === '42').length, 0);
 });
 await test('same error: owner alerted at most once per 30 minutes', async () => {
   const q = setup(); const sent = () => q.telegram.calls.filter((c) => c.chat_id === '42').length;
@@ -100,9 +100,10 @@ await test('half-time waits for the key moments of its match, and only those', a
 await test('key moments Telegram refuses just before full-time are dropped, not sent after it', async () => {
   let n = 0;
   const q = setup({ refuse: (m, b) => (b.text.includes('🎙') && ++n === 1 ? { ok: false, error_code: 500, description: 'Internal' } : null) });
+  await q.add('z', [post('table', 'z')]); await q.go(); now += 60;
   await q.add('a', [post('moments', 'a:km:1', "🎙 a 0–0\n90' x", { topic: 'live' }), post('fulltime', 'a:ft', 'FT')]);
-  await q.go(); now += 120; await q.go();
-  assert.deepEqual(q.telegram.calls.map((c) => c.text), ['FT', 'FT']);
+  await q.go(); now += 130; await q.go(); now += 130; await q.go();
+  assert.deepEqual([...q.telegram.shown.values()].map((x) => x.text), ['z', 'FT', 'FT']);
 });
 
 const update = (o = {}, secret = 's3cret', path = '/telegram') => new Request('https://x.dev' + path, {

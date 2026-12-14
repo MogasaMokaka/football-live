@@ -79,9 +79,9 @@ await test('Telegram refuses every 5th call: nothing lost, nothing doubled, fina
   assert.equal(new Set(posts).size, posts.length);
 });
 await test('one message Telegram always rejects does not block the others', async () => {
-  const r = await replay(...ID, { live: true, refuse: (m, b) => (b.text?.startsWith('🟢') ? { ok: false, error_code: 500, description: 'Internal' } : null) });
+  const r = await replay(...ID, { live: true, refuse: (m, b) => (b.text?.includes('🟢') ? { ok: false, error_code: 500, description: 'Internal' } : null) });
   assert.equal(r.posted.filter((p) => p.kind === 'goal' && p.status === 'sent').length, goals * 2);
-  assert.ok(r.telegram.owner.length <= 8 && r.telegram.owner.length >= 1, 'owner alerts ' + r.telegram.owner.length);
+  assert.ok(r.telegram.owner.length <= 4 && r.telegram.owner.length >= 1, JSON.stringify(r.telegram.owner));
 });
 await test('pause from 20 to 70 minutes: events skipped, never sent late, no doubles; play resumes normally', async () => {
   const { pause, resume } = await import('../src/control.js');

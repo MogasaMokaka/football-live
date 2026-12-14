@@ -91,6 +91,16 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - All ordinary messages use parse_mode HTML, so every name must go through `esc()`.
 - Idle leagues are not run: the Clock object keeps a `wake` time per league. After changing matches or fixture settings by hand, run `scripts/start_clock.js`, which clears it.
 
+## When Telegram fails (since 14 December 2026; `sender.js`, `recover.js`, tests in `worker/test/outage.mjs`)
+- On 13 December Telegram answered only the Bundesliga bot with 502 for 1.5 hours. One bot can fail while the others work.
+- `call()` has four answers: ok, retry (certainly not posted: 429 or never connected), unknown (5xx, timeout, unreadable or lost answer), refused. A 5xx is never proof that nothing was posted.
+- After a failure that bot's whole queue waits 15 s, 30 s, 60 s, then every minute. Before going on, the bot rewrites its newest message unchanged as a test. Edits are always repeated.
+- An unknown post gets status `checking` and keeps its text. After 2 minutes the bot looks for it: group message numbers have no gaps, so an unexplained number is the only place it can be. Not there = sent again with ⏪ (column `late` keeps the sign in later edits). Unclear = status `unknown`, never sent again, owner told.
+- Match posts older than 30 minutes and key moments older than 10 are left out and listed in a private alert.
+- One alert after 5 minutes of failures, one when the bot works again. Reasons are in `errors` with keys `log:...`. Memory is in `settings`: `down:`, `hold:`, `check:` + league.
+- Daily posts do the same: a `daily_posts` row with a text but no message ID is looked for by the next run. Message ID 0 = unclear.
+- The bot finds its own messages by forwarding to the owner's chat, which fails with 403 for league bots. If the owner ever starts a league bot, such a check would briefly deliver a copy there (it is deleted at once).
+
 ## Known issues
 - None open.
 
@@ -114,4 +124,5 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Phases 4-6 (daily posts, General topic, pinned tables, alerts, break mode, results feed): DONE and live 2026-12-12. Details in REPORT_PHASE4_6.md.
 - Audit of the first matchday: DONE 2026-12-13. REPORT_AUDIT_2026-12-12.md.
 - Fix round after the audit (Live order, 30 s checks, faster moments, late corrections, records): DONE and live 2026-12-13, 06:23. REPORT_FIX_2026-12-13.md.
+- Sending recovery (retry, message-number check, one alert per outage): DONE and live 2026-12-14.
 - NEXT: audit 13 December: confirm the 30 s checks in a real match (`posted_at` and `espn_log.at` on half minutes) and that `daily_posts.text` is filled; neither was seen live yet. Check CPU and `espn_log` after a busy matchday; then decide about 20 s checks and about taking goals from the summary.

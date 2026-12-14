@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { espnDay, parseBoard } from '../worker/src/espn.js';
+import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
 import { call } from '../worker/src/telegram.js';
 import { bigGame, dayResults, finished, fixtures, nightResults, overview, roundUp } from './posts.mjs';
@@ -124,6 +125,24 @@ if (!only) {
 }
 if (known.paused) { console.log('paused: nothing is posted, the next run after /resume catches up'); process.exit(0); }
 
+// Posts from an earlier run that Telegram never confirmed (claimed, with a text, but without a message ID). The bot looks for
+// them in the group: not there = made and sent again below, there = saved, unclear = left alone (message ID 0).
+async function settle() {
+  const [open] = sql(`SELECT post_key, bot, posted_at, text FROM daily_posts WHERE message_id IS NULL AND text IS NOT NULL AND posted_at<${now - 120} AND post_key IN (${wanted.map((p) => `'${p.key}'`).join(',')})`);
+  for (const x of open) {
+    const p = { key: x.post_key }, at = (q) => q.replaceAll('?1', x.posted_at);
+    try {
+      const [low, ids, others] = sql(`${at(LOW)}; ${at(KNOWN)}; SELECT 1 FROM posted_events WHERE league='${x.bot}' AND status='checking' UNION ALL SELECT 1 FROM daily_posts WHERE bot='${x.bot}' AND message_id IS NULL AND post_key<>'${x.post_key}' AND posted_at>${x.posted_at - 900}`);
+      const r = await search(env, x.bot, { low: low[0]?.id, known: ids.map((i) => i.id), budget: 99 });
+      if (r.result === 'absent') { sql(`DELETE FROM daily_posts WHERE post_key='${x.post_key}'`); known.done.delete(x.post_key); console.log(`${x.post_key}: did not arrive, sending it again`); } else if (r.result === 'found' && !others.length) {
+        sql(`UPDATE daily_posts SET message_id=${r.id} WHERE post_key='${x.post_key}'${/still playing/.test(x.text) ? `; INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES ('${x.post_key}:open', '${x.bot}', NULL, ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
+        console.log(`${x.post_key}: had arrived after all`);
+      } else if (r.result === 'down') throw new Error('Telegram does not answer, so it is unknown whether this post arrived; the next run looks again');
+      else { sql(`UPDATE daily_posts SET message_id=0 WHERE post_key='${x.post_key}'`); throw new Error('it cannot be found out whether this post arrived, so it is not sent again'); }
+    } catch (e) { problem(p, e); }
+  }
+}
+
 const toOwner = !!prefix;
 async function send(p, html, label) {
   const body = { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, ...bodyOf(html) };
@@ -140,6 +159,7 @@ async function send(p, html, label) {
 function keepText(key, html) {
   try { sql(`UPDATE daily_posts SET text='${html.replace(/'/g, "''")}' WHERE post_key='${key}'`); } catch (e) { console.error(`${key}: text not saved: ${e.message}`); }
 }
+if (!prefix) await settle();
 for (const p of wanted) {
   const key = prefix + p.key;
   try {
@@ -166,9 +186,9 @@ for (const p of wanted) {
     const r = await send(p, html, key);
     if (r.ok) { sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`); keepText(key, html); }
     else {
-      // A clear refusal was certainly not posted, so the next run may try again. No answer at all: never repeated.
-      if (!r.unknown) sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);
-      throw new Error(r.error + (r.unknown ? ' (it may have arrived, so it is not sent again)' : ''));
+      // A clear refusal was certainly not posted, so the next run may try again. No clear answer: the next run looks for it first.
+      if (r.unknown) keepText(key, html); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);
+      throw new Error(r.error + (r.unknown ? ' (it may have arrived: the next run looks for it first)' : ''));
     }
   } catch (e) { problem(p, e); }
 }
