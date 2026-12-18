@@ -207,8 +207,8 @@ Replayed 18 real archived UEFA matches shifted to a single 20:00 UTC kickoff thr
 - **D1 migration**: `0007_competitions.sql` applied to `football_live` ✅ (3 commands, 6.98 ms).
 - **New Telegram topics created** (saved in `config/topics.json`, `config/settings.sql`, and live D1 `settings`):
   - `🏆 Champions League` (1591) + `🎙 Champions League Live` (1592) — icons 🏆 / 🎙
-  - `🇪🇺 Europa & Conference` (1593) + `🎙 Europa & Conference Live` (1594) — icons 🌍 / 🎙
-  - `🌍 Internationals` (1595) + `🎙 Internationals Live` (1596) — icons 🌍 / 🎙
+  - `🇪🇺 Europa & Conference` (1593) + `🎙 Europa & Conference Live` (1594) — icons ⭐ / 🎙
+  - `🌍 Internationals` (1595) + `🎙 Internationals Live` (1596) — icons 🎖 / 🎙 *(note: `🌍` is not in Telegram's allowed forum topic icon sticker list)*
 - **Pinned guide**: Updated in General (message 30) and pinned ✅.
 - **Private previews**: All 9 previews sent to owner via General bot (intro, cup goal with label, extra time, AET full-time, shootout kick, shootout final, aggregate goal, UEFA 36-team table, international goal) — all accepted by Telegram Bot API ✅.
 - **Live checks**:

@@ -9,9 +9,9 @@ const { leagues } = require('../config/topics.json');
   // A message before and after marks the ID range the service lines fall into. Only these few seconds are cleaned.
   const probe = async () => (await tg('GENERAL', 'sendMessage', { ...quiet, message_thread_id: leagues['eng.1'].live, text: '🔧' })).result.message_id;
   const from = await probe();
-  const mainEmoji = { 'uefa.champions': '🏆', 'uefa.europa': '🌍', international: '🌍' };
+  const mainEmoji = { 'uefa.champions': '🏆', 'uefa.europa': '⭐', international: '🎖' };
   for (const [league, t] of Object.entries(leagues)) for (const [kind, emoji] of [['main', mainEmoji[league] || '⚽'], ['live', '🎙']]) {
-    const icon = id(emoji) || id('⚽');
+    const icon = id(emoji);
     const r = icon ? await tg('GENERAL', 'editForumTopic', { chat_id, message_thread_id: t[kind], icon_custom_emoji_id: icon }) : { description: 'icon not allowed' };
     console.log(league, kind, emoji, r.ok || r.description);
     await sleep(1200);

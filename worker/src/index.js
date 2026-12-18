@@ -100,15 +100,18 @@ export class Clock extends DurableObject {
     // mon is everything the clock remembers: when each league is needed again (wake), which tables are due, the board
     // and what the alerts need. Leagues with nothing on are not run at all, so they cost no D1 reads.
     const mon = { wake: {}, state: {}, tables: Object.fromEntries(TABLE_COMPS.map((l) => [l, [0]])), board: {}, watch: {}, ...(await this.ctx.storage.get('mon')) };
-    mon.on ??= {}; mon.late ??= []; // on: competitions with a live match
+    mon.on ??= {}; mon.late ??= []; mon.last ??= {}; // on: competitions with a live match; last: last tick time for fair rotation
     const now = seconds(), { SELF } = this.env, minute = Math.floor(now / 60), full = mon.minute !== minute;
-    // Cap competitions per tick to stay safely under 50 subrequests; live matches and top-5 leagues go first.
-    const due = ALL_COMPS.filter((l) => !(mon.wake[l] > now) && (full || mon.on[l]))
-      .sort((a, b) => (mon.on[b] ? 2 : LEAGUES.includes(b) ? 1 : 0) - (mon.on[a] ? 2 : LEAGUES.includes(a) ? 1 : 0)).slice(0, 12);
+    // Live competitions always run on every tick; remaining due ones rotate oldest-waiting first up to 12 total per tick.
+    const allDue = ALL_COMPS.filter((l) => !(mon.wake[l] > now) && (full || mon.on[l]));
+    const liveDue = allDue.filter((l) => mon.on[l]);
+    const restDue = allDue.filter((l) => !mon.on[l]).sort((a, b) => (mon.last[a] || 0) - (mon.last[b] || 0) || (LEAGUES.includes(b) ? 1 : 0) - (LEAGUES.includes(a) ? 1 : 0));
+    const due = [...liveDue, ...restDue.slice(0, Math.max(0, 12 - liveDue.length))];
     const table = full && TABLE_COMPS.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
     const late = full && mon.late.find((x) => x[1] <= now); // one late check a minute
     if (!due.length && !table && !late && !mon.board.live) return;
     mon.minute = minute;
+    for (const l of due) mon.last[l] = mon.seq = (mon.seq || 0) + 1;
     const runs = await Promise.allSettled(due.map((l) => SELF.league(l)));
     let r = 0, w = 0, cpu = 0;
     const espn = {}, failed = [], clocks = {}, seen = {};

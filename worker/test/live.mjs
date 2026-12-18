@@ -117,10 +117,11 @@ await test('clock: 30 s while a match is live (that league only), 60 s otherwise
   const realNow = Date.now, t0 = T - (T % 60); let t = t0; Date.now = () => t * 1000;
   const kv = new Map(), runs = [], lates = [], boards = [], u = { r: 0, w: 0 }; let alarm = null, goalAt = 0, failLate = 1;
   const storage = { get: async (k) => structuredClone(kv.get(k)), put: async (k, v) => void kv.set(k, structuredClone(v)), delete: async (k) => void kv.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
-  const SELF = { league: async (l) => { runs.push([l, t - t0]); const live = l === 'eng.1' && t - t0 >= 120 && t - t0 < 600; return { usage: u, state: 'active', live: live ? 1 : 0, board: t, scored: live && t - t0 === goalAt, over: l === 'eng.1' && t - t0 === 600 ? ['77'] : [] }; },
+  const SELF = { league: async (l) => { if (!['eng.1', 'esp.1'].includes(l)) return { usage: u, state: 'idle', wake: t + 99999 }; runs.push([l, t - t0]); const live = l === 'eng.1' && t - t0 >= 120 && t - t0 < 600; return { usage: u, state: 'active', live: live ? 1 : 0, board: t, scored: live && t - t0 === goalAt, over: l === 'eng.1' && t - t0 === 600 ? ['77'] : [] }; },
     table: async () => ({ usage: u }), board: async () => { boards.push(t - t0); return { usage: u, live: t - t0 < 600, hash: 'x' }; }, late: async (id) => { lates.push([id, (t - t0 - 600) / 60]); if (failLate-- > 0) throw new Error('ESPN HTTP 503'); return { usage: u, queued: 0 }; } };
   const c = new Clock({ storage }, { DRY_RUN: 'true', SELF, DB: fakeD1() }); goalAt = 270;
   await c.start(); t = alarm / 1000; const first = t - t0;
+  const m0 = kv.get('mon'); m0.wake = Object.fromEntries((await import('../src/competitions.js')).ALL_COMPS.filter((l) => !['eng.1', 'esp.1'].includes(l)).map((l) => [l, t + 99999])); kv.set('mon', m0);
   while (t - t0 < 9000) { await c.alarm(); t = alarm / 1000; }
   const at = (l) => runs.filter((x) => x[0] === l).map((x) => x[1]);
   assert.deepEqual(at('eng.1').slice(0, 5), [first, 120, 150, 180, 210]); assert.deepEqual(at('eng.1').filter((x) => x >= 570 && x < 800), [570, 600, 660, 720, 780]);
