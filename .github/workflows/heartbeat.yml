@@ -1,0 +1,37 @@
+# Independent backup check: fails (sending a GitHub email) if the Worker's heartbeat is older than 20 minutes
+# or if undelivered private alerts are waiting in D1.
+name: Worker heartbeat check
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: heartbeat-check
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write # keep the schedule alive on a public repo
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: worker
+      - name: Check Worker heartbeat and undelivered alerts
+        run: node actions/heartbeat.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Keep the schedule alive
+        if: always()
+        continue-on-error: true
+        run: gh workflow enable heartbeat.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

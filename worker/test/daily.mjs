@@ -1,7 +1,7 @@
 // Texts of the daily posts and the failure alert rule. Usage: node test/daily.mjs
 import assert from 'node:assert/strict';
 import { shouldAlert } from '../../actions/alert.mjs';
-import { bigGame, dayResults, fixtures, nightResults, overview, roundUp } from '../../actions/posts.mjs';
+import { bigGame, dayResults, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp } from '../../actions/posts.mjs';
 const goal = (d, id, name, t = 'home', o = {}) => ({ goal: true, d, id, name, t, og: 0, pen: 0, ...o });
 let n = 0;
 const g = (homeShort, awayShort, homeScore, awayScore, o = {}) => ({ id: String(++n), league: 'eng.1', homeId: homeShort, awayId: awayShort, homeShort, awayShort, homeScore, awayScore, name: 'STATUS_FULL_TIME', state: 'post', kickoff: 1797087600, details: [], display: "90'", homeForm: 'WDLLL', awayForm: '', venue: 'A & B', ...o });
@@ -28,4 +28,11 @@ assert.match(ok(roundUp([{ league: 'eng.1', table, scorers: { value: 9, names: [
 
 const at = (...m) => m.map((x) => x * 60);
 assert.ok(shouldAlert([], 0)); assert.ok(!shouldAlert(at(0), 900)); assert.ok(!shouldAlert(at(0, 15, 30), 45 * 60)); assert.ok(shouldAlert(at(0, 15, 30, 45), 60 * 60)); assert.ok(!shouldAlert(at(0, 15, 30, 45, 60), 75 * 60));
-console.log('ok   daily posts and failure alert');
+
+const pp = pollPayload(bigGame(today, { 'eng.1': table }));
+assert.match(pp.question, /Who wins\? Bbb \(2nd\) vs Ccc \(3rd\)/);
+assert.deepEqual(pp.options.map((o) => o.text), ['Bbb win', 'Draw', 'Ccc win']);
+assert.equal(pp.is_anonymous, true);
+assert.equal(pollResultText({ homeShort: 'Bbb', awayShort: 'Ccc' }, 1, 1, { total_voter_count: 100, options: [{ voter_count: 30 }, { voter_count: 41 }, { voter_count: 29 }] }).text, '✅ Draw — 41% got it right (100 votes)');
+assert.equal(pollResultText({ homeShort: 'Bbb', awayShort: 'Ccc' }, 2, 0, { total_voter_count: 0, options: [] }).text, '✅ Bbb win (no votes)');
+console.log('ok   daily posts, polls and failure alert');

@@ -8,7 +8,7 @@ import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
 import { call } from '../worker/src/telegram.js';
-import { bigGame, dayResults, finished, fixtures, nightResults, overview, roundUp } from './posts.mjs';
+import { bigGame, dayResults, finished, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp } from './posts.mjs';
 
 const env = process.env, dry = env.DRY_RUN !== 'false';
 const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? null : process.argv[i + 1]; };
@@ -128,6 +128,13 @@ if (dar.getUTCDay() === 1 && hour >= 9 || only?.includes('A5')) add('A5', `A5:${
   }
   return out.length || extras.length ? roundUp(out, extras) : null;
 });
+add('POLL', `poll:${today}`, 'general', null, async () => {
+  const list = (await all(today)).filter((g) => !finished(g));
+  const big = bigGame(list, await tables(list));
+  if (!big) return null;
+  if (!only && (big.g.kickoff - now > 75 * 60 || big.g.kickoff <= now)) return null;
+  return { poll: pollPayload(big), meta: { event_id: big.g.id, league: big.g.league, day: today, homeShort: big.g.homeShort, awayShort: big.g.awayShort, kickoff: big.g.kickoff, closed: false } };
+});
 
 // --- run
 let failed = 0;
@@ -194,6 +201,18 @@ for (const p of wanted) {
     }
     const made = await p.make();
     if (!made) continue;
+    if (made.poll) {
+      const metaJson = JSON.stringify(made.meta);
+      if (print) { console.log(`\n=== ${p.key}\n${JSON.stringify(made.poll, null, 2)}`); continue; }
+      const chat_id = toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID;
+      if (only) { const r = await call(env, 'general', 'sendPoll', { chat_id, ...made.poll }); if (!r.ok) throw new Error(r.error); console.log(`${p.key}: poll sent privately`); continue; }
+      const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', 'general', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
+      if (!won.length) continue;
+      const r = await call(env, 'general', 'sendPoll', { chat_id, ...made.poll });
+      if (r.ok) { sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'`); keepText(key, metaJson); console.log(`${key}: poll sent`); }
+      else { if (r.unknown) keepText(key, metaJson); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`); throw new Error(r.error); }
+      continue;
+    }
     const html = made.html || made;
     if (print) { console.log(`\n=== ${p.key}\n${html}`); continue; }
     if (only) { const r = await send(p, html, p.key); if (!r.ok) throw new Error(r.error); continue; }
@@ -208,6 +227,37 @@ for (const p of wanted) {
       throw new Error(r.error + (r.unknown ? ' (it may have arrived: the next run looks for it first)' : ''));
     }
   } catch (e) { problem(p, e); }
+}
+// Close finished big-game polls and reply with the result.
+if (!only && !print) {
+  try {
+    const [openPolls] = sql(`SELECT post_key, message_id, text FROM daily_posts WHERE post_key LIKE '${prefix}poll:%' AND message_id IS NOT NULL AND text LIKE '%"closed":false%'`);
+    for (const row of openPolls) {
+      const meta = JSON.parse(row.text);
+      const list = await games(meta.league, meta.day);
+      const g = list.find((x) => x.id === meta.event_id);
+      if (!g || !finished(g)) continue;
+      const chat_id = toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID;
+      const stopped = await call(env, 'general', 'stopPoll', { chat_id, message_id: row.message_id });
+      if (!stopped.ok && !/poll has already been closed/i.test(stopped.error || '')) throw new Error(`stopPoll ${row.post_key}: ${stopped.error}`);
+      const offGame = /POSTPONED|CANCEL|ABANDONED/.test(g.name || '');
+      const res = offGame ? { text: '⚠️ Match not played — poll closed.', winIndex: null, total: Number(stopped.result?.total_voter_count || 0), pct: null } : pollResultText(meta, g.homeScore, g.awayScore, stopped.result);
+      await call(env, 'general', 'sendMessage', { chat_id, text: res.text, reply_parameters: { message_id: row.message_id, allow_sending_without_reply: true } });
+      keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
+      console.log(`${row.post_key}: closed (${res.text})`);
+    }
+  } catch (e) { problem({ key: 'poll:close' }, e); }
+}
+// Backup alert path: fail the workflow if the General bot left undelivered alerts in D1 (GitHub then emails the owner).
+if (!only && !print) {
+  try {
+    const [missed] = sql('SELECT id, at, kind, text FROM undelivered_alerts ORDER BY id DESC LIMIT 10');
+    if (missed.length) {
+      failed++;
+      console.error(`UNDELIVERED ALERTS (${missed.length}): the General bot could not reach the owner via Telegram:`);
+      for (const m of missed) console.error(`  - [${new Date(m.at * 1000).toISOString()}] (${m.kind}) ${m.text.slice(0, 200)}`);
+    }
+  } catch (e) { problem({ key: 'undelivered' }, e); }
 }
 console.log(`checked ${wanted.length} posts, ${failed} failed, ${dry ? 'dry run' : 'live'}`);
 process.exitCode = failed ? 1 : 0;

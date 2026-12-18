@@ -2,8 +2,7 @@
 import { restText } from './control.js';
 import { fixedBot, LEAGUES } from './competitions.js';
 import { LEAGUE_NAMES, kickoffDay } from './format.js';
-import { meter } from './store.js';
-import { tellOwner } from './telegram.js';
+import { meter, safeTellOwner } from './store.js';
 
 const REPO = 'https://api.github.com/repos/MogasaMokaka/football-live/actions/workflows/daily.yml';
 async function github(env, path, init = {}) {
@@ -66,7 +65,7 @@ export async function healthReport(rawEnv, usage, now) {
   const codeItems = newCodes.results.map((r) => { try { const v = JSON.parse(r.value); return `${v.name} → ${v.code} (${v.league})`; } catch { return null; } }).filter(Boolean);
   const codeBlock = codeItems.length ? ['', `🆕 New auto team codes (${codeItems.length}): ${codeItems.slice(0, 20).join(', ')}${codeItems.length > 20 ? `, +${codeItems.length - 20} more` : ''}`] : [];
   const u = usage || {}, peak = (k) => (u.peak?.[k] ? `, busiest hour ${hour(u.peak[k].h)} with ${n(u.peak[k].c)}` : '');
-  const r = await tellOwner(env, [
+  const r = await safeTellOwner(env, 'health', [
     `🩺 Health report · ${kickoffDay(from + 43200)}`, '(03:00 to 03:00, Dar es Salaam)', '',
     'Messages:', ...lines, '',
     ...(errors.results.length ? ['⚠️ Errors:', ...errors.results.map((e) => `• ${e.league} ×${e.count}: ${e.text.slice(0, 140)}`)] : ['✅ Errors: none']),
@@ -75,9 +74,97 @@ export async function healthReport(rawEnv, usage, now) {
     ...(usage ? [`D1 writes: ${n(u.w)} (${share(u.w, 1e5)})${peak('w')}`] : []),
     `Delay of goals and red cards: ${delay}`,
     `GitHub runs: ${runs}`, ...expiry, ...codeBlock,
-  ].join('\n'));
+  ].join('\n'), now);
   if ((r.ok || r.unknown) && newCodes.results.length) {
     await env.DB.prepare(`DELETE FROM settings WHERE key IN (${newCodes.results.map(() => '?').join(',')})`).bind(...newCodes.results.map((x) => x.key)).run();
   }
+  return { ok: r.ok || !!r.unknown, error: r.error, usage: env.usage };
+}
+
+// Weekly private summary: sent Monday ~07:45 EAT covering the previous 7 full UTC days.
+export async function buildWeeklyText(env, now) {
+  const to = Math.floor(now / 86400) * 86400, from = to - 7 * 86400, iso = (t) => new Date(t * 1000).toISOString();
+  const fromDay = iso(from).slice(0, 10), toDay = iso(to).slice(0, 10);
+  const [sent, daily, sends, errors, games, posts, usageRows, usersAll, usersWeek, cmdWeek, polls] = await env.DB.batch([
+    env.DB.prepare("SELECT league, sum(action IN ('post','reply')) AS posts, sum(action='edit') AS edits FROM sent_log WHERE time>=? AND time<? GROUP BY league").bind(iso(from), iso(to)),
+    env.DB.prepare("SELECT bot AS league, count(*) AS posts FROM daily_posts WHERE posted_at>=? AND posted_at<? AND message_id IS NOT NULL AND post_key NOT LIKE 'preview:%' GROUP BY bot").bind(from, to),
+    env.DB.prepare("SELECT sum(late=1 AND status='sent') AS rec, sum(status='failed') AS fail, sum(status='unknown') AS unk FROM posted_events WHERE posted_at>=? AND posted_at<?").bind(from, to),
+    env.DB.prepare("SELECT league, text, count FROM errors WHERE key NOT LIKE 'log:%' AND last_at>=? AND first_at<? ORDER BY last_at DESC LIMIT 8").bind(from, to),
+    env.DB.prepare("SELECT event_id, league, bot, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, json_extract(state, '$.goals') AS goals FROM matches WHERE kickoff_utc>=? AND kickoff_utc<?").bind(from, to),
+    env.DB.prepare("SELECT p.event_key AS key, p.sent_at AS at FROM matches m JOIN posted_events p ON p.event_id=m.event_id WHERE m.kickoff_utc>=? AND m.kickoff_utc<? AND p.kind='goal' AND (p.telegram_chat_thread='main' OR p.telegram_chat_thread LIKE '%:main') AND p.status='sent'").bind(from, to),
+    env.DB.prepare('SELECT day, reads, writes, cpu, cut, peak_r, peak_w FROM daily_usage WHERE day>=? AND day<? ORDER BY day').bind(fromDay, toDay),
+    env.DB.prepare('SELECT count(*) AS c FROM cmd_users'),
+    env.DB.prepare('SELECT count(*) AS c FROM cmd_users WHERE last_at>=?').bind(from),
+    env.DB.prepare('SELECT sum(count) AS c FROM cmd_stats WHERE day>=? AND day<?').bind(fromDay, toDay),
+    env.DB.prepare("SELECT post_key, text FROM daily_posts WHERE post_key LIKE 'poll:%' AND posted_at>=? AND posted_at<?").bind(from, to),
+  ]);
+
+  const botLines = [...LEAGUES, 'general'].map((l) => {
+    const s = sent.results.find((x) => x.league === l), d = daily.results.find((x) => x.league === l);
+    const mc = l === 'general' ? 0 : games.results.filter((g) => (g.bot || fixedBot(g.league)) === l).length;
+    return `• ${LEAGUE_NAMES[l] || 'General'}: ${n((s?.posts || 0) + (d?.posts || 0))} new, ${n(s?.edits)} edits${mc ? ` (${mc} match${mc === 1 ? '' : 'es'})` : ''}`;
+  });
+
+  const at = new Map(posts.results.map((p) => [p.key, p.at])), delays = [];
+  for (const g of games.results) {
+    for (const x of JSON.parse(g.goals || '[]')) if (x.w) delays.push([at.get(`${g.event_id}:goal:${x.n}`) - x.w, `${g.home} v ${g.away}, ${x.d}`]);
+  }
+  const good = delays.filter(([s]) => s >= 0 && s < 1800).sort((a, b) => a[0] - b[0]);
+  const avg = good.length ? good.reduce((a, [s]) => a + s, 0) / good.length : null;
+  const med = good.length ? good[Math.floor(good.length / 2)][0] : null;
+  const slow = good.length ? good.at(-1) : null;
+  const delayLine = good.length ? `avg ${span(avg)}, median ${span(med)}, slowest ${span(slow[0])} (${slow[1]}) over ${good.length}` : 'nothing to measure';
+
+  const st = sends.results[0] || {};
+  const rec = Number(st.rec || 0), fail = Number(st.fail || 0), unk = Number(st.unk || 0);
+  const uRows = usageRows.results;
+  const maxR = uRows.reduce((a, x) => (x.reads > (a?.reads || 0) ? x : a), null);
+  const maxW = uRows.reduce((a, x) => (x.writes > (a?.writes || 0) ? x : a), null);
+  const cpu = uRows.reduce((a, x) => a + (x.cpu || 0), 0);
+  const cut = uRows.reduce((a, x) => a + (x.cut || 0), 0);
+
+  let ghLine = 'not available without GH_DISPATCH_TOKEN', ghFail = 0;
+  if (env.GH_DISPATCH_TOKEN) {
+    const count = async (status) => { const r = await github(env, `/runs?per_page=1&status=${status}&created=${encodeURIComponent(`${iso(from)}..${iso(to - 1)}`)}`); return r.status === 200 ? JSON.parse(r.text).total_count : null; };
+    const [okC, badC] = [await count('success'), await count('failure')];
+    ghFail = badC || 0;
+    ghLine = okC === null || badC === null ? 'GitHub could not be read' : `${n(okC)} OK, ${n(badC)} failed`;
+  }
+
+  let pollVotes = 0, pollClosed = 0;
+  for (const p of polls.results) {
+    try { const m = JSON.parse(p.text || '{}'); if (m.closed) pollClosed++; pollVotes += Number(m.total || 0); } catch { /* ignore */ }
+  }
+  const pollLine = polls.results.length ? `${polls.results.length} posted, ${pollClosed} closed, ${n(pollVotes)} total vote${pollVotes === 1 ? '' : 's'}` : 'none';
+
+  const issues = [];
+  if (cpu) issues.push(`${cpu} CPU stop(s)`);
+  if (cut) issues.push(`${cut} cut-off send(s)`);
+  if (fail) issues.push(`${fail} failed send(s)`);
+  if (unk) issues.push(`${unk} unknown send(s)`);
+  if (errors.results.length) issues.push(`${errors.results.length} alert type(s)`);
+  if (ghFail) issues.push(`${ghFail} failed GitHub run(s)`);
+  if (maxW && maxW.writes >= 50000) issues.push(`D1 writes hit ${share(maxW.writes, 1e5)}`);
+  const verdict = issues.length ? `⚠️ Check: ${issues.join(', ')}` : '✅ All healthy';
+
+  return [
+    `📊 Weekly summary · ${kickoffDay(from + 43200)} – ${kickoffDay(to - 43200)}`,
+    verdict, '',
+    'Messages & match load:', ...botLines, '',
+    `Goal delay: ${delayLine}`,
+    `Delivery: ${n(rec)} recovered late, ${n(fail)} failed, ${n(unk)} unknown`,
+    errors.results.length ? `Alerts fired: ${errors.results.map((e) => `${e.league} ×${e.count}`).join(', ')}` : 'Alerts fired: none',
+    `CPU limit: ${cpu} stopped, ${cut} sender runs cut off`,
+    uRows.length ? `D1 peak/day: ${n(maxR.reads)} reads (${share(maxR.reads, 5e6)}, ${maxR.day.slice(5)}), ${n(maxW.writes)} writes (${share(maxW.writes, 1e5)}, ${maxW.day.slice(5)})` : 'D1 peak/day: no daily snapshots yet',
+    `GitHub runs: ${ghLine}`,
+    `Private commands: ${n(cmdWeek.results[0]?.c)} commands by ${n(usersWeek.results[0]?.c)} active user(s) (${n(usersAll.results[0]?.c)} total)`,
+    `Polls: ${pollLine}`,
+  ].join('\n');
+}
+
+export async function weeklyReport(rawEnv, now) {
+  const env = meter(rawEnv);
+  const text = await buildWeeklyText(env, now);
+  const r = await safeTellOwner(env, 'weekly', text, now);
   return { ok: r.ok || !!r.unknown, error: r.error, usage: env.usage };
 }

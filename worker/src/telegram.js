@@ -30,7 +30,7 @@ export async function call(env, who, method, body) {
       if (http === 429) return { ok: false, retry: true, wait: 5, error: `${method}: HTTP 429` };
       return { ok: false, retry: false, unknown: true, error: `${method}: HTTP ${http}, unreadable answer ${took()}: ${safe(raw) || '(empty)'}` };
     }
-    if (j.ok) return { ok: true, id: j.result?.message_id ?? null };
+    if (j.ok) return { ok: true, id: j.result?.message_id ?? null, result: j.result };
     if (/message is not modified/i.test(j.description || '')) return { ok: true, id: null };
     const error = `${method}: ${j.error_code} ${safe(j.description)}`;
     // A server error is no proof that nothing was posted.

@@ -37,6 +37,7 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
     }
     const bad = refuse(method, body, t) || (t.calls.filter((c) => c.bot === bot && now - c.now < 60).length >= 20 ? { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 30 } } : null);
     if (bad) { t.refused++; return bad; }
+    if (method === 'answerCallbackQuery') { t.calls.push({ bot, now, method, ...body }); return { ok: true, result: true }; }
     if (method === 'pinChatMessage') { t.calls.push({ bot, now, method, ...body }); return t.shown.has(body.message_id) ? { ok: true, result: true } : { ok: false, error_code: 400, description: 'Bad Request: message to pin not found' }; }
     const text = body.text ?? body.rich_message.html;
     t.calls.push({ bot, now, method, text, ...body });

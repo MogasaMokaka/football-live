@@ -84,3 +84,24 @@ export function roundUp(leagues, extras = []) {
   }).join('')}${extraBlock}` + (leagues.some((x) => x.next.length) ? `<h4>🔥 Next big games</h4><ul>${leagues.flatMap((x) => x.next).sort((p, q) => p.g.kickoff - q.g.kickoff)
     .map(({ g, h, a }) => `<li>${kickoffDay(g.kickoff)}, ${hhmm(g.kickoff)}: <b>${esc(g.homeShort)}</b> (${ordinal(h)}) vs <b>${esc(g.awayShort)}</b> (${ordinal(a)})</li>`).join('')}</ul><p>Times: Dar es Salaam.</p>` : '');
 }
+
+export function pollPayload(big) {
+  const { g, h, a } = big;
+  const question = `📊 Who wins? ${g.homeShort} (${ordinal(h)}) vs ${g.awayShort} (${ordinal(a)}) · ${generalName(g.league)}`.slice(0, 290);
+  return {
+    question,
+    options: [{ text: `${g.homeShort} win`.slice(0, 100) }, { text: 'Draw' }, { text: `${g.awayShort} win`.slice(0, 100) }],
+    is_anonymous: true,
+  };
+}
+export function pollResultText(meta, homeScore, awayScore, poll) {
+  const winIndex = homeScore > awayScore ? 0 : awayScore > homeScore ? 2 : 1;
+  const label = winIndex === 0 ? `${meta.homeShort} win` : winIndex === 2 ? `${meta.awayShort} win` : 'Draw';
+  const total = Number(poll?.total_voter_count || 0);
+  const votes = Number(poll?.options?.[winIndex]?.voter_count || 0);
+  const pct = total > 0 ? Math.round((100 * votes) / total) : null;
+  const text = pct !== null
+    ? `✅ ${label} — ${pct}% got it right (${total} vote${total === 1 ? '' : 's'})`
+    : `✅ ${label} (no votes)`;
+  return { text, winIndex, total, pct };
+}

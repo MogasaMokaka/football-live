@@ -1,8 +1,9 @@
 // Owner commands (/pause, /resume, /status) and the one-time first match report.
+import { handleMember } from './commands.js';
 import { ALL_COMPS, compLabel, compName, fixedBot, LEAGUE_BOTS, LEAGUES, SENDERS } from './competitions.js';
 import { LEAGUE_NAMES } from './format.js';
 import { PAUSED } from './store.js';
-import { isDry, tellOwner } from './telegram.js';
+import { call, isDry, tellOwner } from './telegram.js';
 
 const HM = { hour: '2-digit', minute: '2-digit' }, DAY_HM = { weekday: 'short', ...HM };
 const eat = (sec, o = HM) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', ...o }).format(new Date(sec * 1000));
@@ -31,13 +32,14 @@ const errorLines = (rows) => (rows.length ? ['Errors:', ...rows.map((e) => `• 
 export const restText = (d) => d && (d === 'none' ? 'on a break' : `on a break until ${Number(d.slice(6))} ${new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-01T12:00Z`).toLocaleString('en-GB', { month: 'short' })}`);
 export async function status(env, usage, now) {
   const from = dayStart(now);
-  const [paused, games, sent, errors, waiting, rests] = await env.DB.batch([
+  const [paused, games, sent, errors, waiting, rests, users] = await env.DB.batch([
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
     env.DB.prepare(`SELECT league, bot, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${allMarks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...ALL_COMPS, now - 5 * 3600, now + 36 * 3600),
     env.DB.prepare('SELECT action, count(*) AS c FROM sent_log WHERE time>=? GROUP BY action').bind(new Date(from * 1000).toISOString()),
     env.DB.prepare('SELECT league, text, count, last_at FROM errors WHERE last_at>=? ORDER BY last_at DESC LIMIT 5').bind(from),
     env.DB.prepare(`SELECT count(*) AS c FROM posted_events WHERE league IN (${senderMarks}) AND status='queued'`).bind(...SENDERS),
     env.DB.prepare("SELECT key, value FROM settings WHERE key IN (" + allMarks + ") AND value<>''").bind(...ALL_COMPS.map((l) => `rest:${l}`)),
+    env.DB.prepare('SELECT count(*) AS c FROM cmd_users'),
   ]);
   const on = games.results.filter((m) => m.status !== 'pre');
   const next = games.results.find((m) => m.status === 'pre' && m.kickoff_utc > now);
@@ -63,6 +65,7 @@ export async function status(env, usage, now) {
     ...(extraLines.length ? ['Cups / UEFA / Internationals:', ...extraLines] : [`Cups / UEFA / Internationals: none in next 36h (${extraComps.length} tracked)`]),
     next ? `Next kickoff: ${next.home} v ${next.away}${nextTag}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
     `Bot load (36h): ${botLoad.join(', ')}`,
+    `Private chat users: ${n(users.results[0]?.c)}`,
     '', `Sent today: ${n((count.post || 0) + (count.reply || 0))} messages and ${n(count.edit)} edits. Waiting: ${waiting.results[0].c}`,
     '', ...(usage?.every ? [`Checking scores every ${usage.every} seconds${usage.every < 60 ? ' (a match is live)' : ''}`] : []), 'Last ESPN fetch:',
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${usage?.espn?.[l] ? eat(usage.espn[l], DAY_HM) : 'none yet'}`),
@@ -100,31 +103,55 @@ const same = (a, b) => {
   for (let i = 0; i < y.length; i++) d |= (x[i] ?? 0) ^ y[i];
   return d === 0 && y.length > 0;
 };
-// Telegram calls this address for every message the General bot sees. Only the owner's private chat is ever answered.
+// Telegram calls this address for every message the General bot sees.
+// Owner commands are strictly owner-only (silently ignored for everyone else). Member commands work in private chats only.
+const OWNER_CMDS = new Set(['/pause', '/resume', '/status']);
 export async function webhook(req, env, getUsage, now) {
   const no = () => new Response('Not found', { status: 404 });
   if (req.method !== 'POST' || new URL(req.url).pathname !== '/telegram') return no();
   if (!same(req.headers.get('x-telegram-bot-api-secret-token'), env.TG_WEBHOOK_SECRET)) return no();
   const ok = () => new Response('ok'); // always 200 after the secret check, otherwise Telegram keeps repeating the update
-  const msg = (await req.json().catch(() => null))?.message;
+  const body = await req.json().catch(() => null);
   const owner = String(env.TG_OWNER_CHAT_ID);
-  if (!msg || msg.chat?.type !== 'private' || String(msg.chat.id) !== owner || String(msg.from?.id) !== owner) return ok();
-  const tell = async (text) => { const r = await tellOwner(env, text); console.log(`${cmd} reply ${r.ok ? 'delivered' : r.error}: ${text}`); };
-  const cmd = (msg.text || '').trim().split(/[\s@]/)[0].toLowerCase();
-  try {
-    if (cmd === '/pause') {
-      await pause(env);
-      await tell('⏸ Paused. Nothing more goes to the group. I keep following the matches.\nSend /resume to start again. What happens in between will be skipped.');
-    } else if (cmd === '/resume') {
-      await resume(env, now);
-      for (const l of SENDERS) await env.SENDER?.get(env.SENDER.idFromName(l)).kick(l);
-      await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed. New events will be posted from now on. Corrections to earlier messages are sent now.');
-    } else if (cmd === '/status') await tell(await status(env, await getUsage(), now));
-    else if (cmd.startsWith('/')) await tell('Commands:\n/status: what the bot is doing\n/pause: stop all group messages now\n/resume: start again');
-  } catch (e) {
-    console.error('command failed:', e.message);
-    await tell(`⚠️ ${cmd} may not have worked: ${e.message}. Please try again.`);
+
+  const cb = body?.callback_query;
+  if (cb) {
+    if (cb.from?.is_bot || cb.message?.chat?.type !== 'private') return ok();
+    const chatId = cb.message.chat.id, isOwner = String(chatId) === owner && String(cb.from.id) === owner;
+    await call(env, 'general', 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+    const [kind, arg] = String(cb.data || '').split(':');
+    const cmd = kind === 'table' ? '/table' : kind === 'scorers' ? '/topscorers' : null;
+    if (cmd) try { await handleMember(env, chatId, cmd, arg || '', isOwner, now); } catch (e) { console.error('callback failed:', e.message); }
+    return ok();
   }
+
+  const msg = body?.message;
+  if (!msg || msg.chat?.type !== 'private' || msg.from?.is_bot) return ok();
+  const chatId = msg.chat.id, isOwner = String(chatId) === owner && String(msg.from?.id) === owner;
+  const raw = (msg.text || '').trim();
+  if (!raw.startsWith('/')) return ok();
+  const parts = raw.split(/\s+/), cmd = parts[0].split('@')[0].toLowerCase(), arg = parts.slice(1).join(' ');
+
+  if (OWNER_CMDS.has(cmd)) {
+    if (!isOwner) return ok(); // silently ignore owner commands from non-owners
+    const tell = async (text) => { const r = await tellOwner(env, text); console.log(`${cmd} reply ${r.ok ? 'delivered' : r.error}: ${text}`); };
+    try {
+      if (cmd === '/pause') {
+        await pause(env);
+        await tell('⏸ Paused. Nothing more goes to the group. I keep following the matches.\nSend /resume to start again. What happens in between will be skipped.');
+      } else if (cmd === '/resume') {
+        await resume(env, now);
+        for (const l of SENDERS) await env.SENDER?.get(env.SENDER.idFromName(l)).kick(l);
+        await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed. New events will be posted from now on. Corrections to earlier messages are sent now.');
+      } else if (cmd === '/status') await tell(await status(env, await getUsage(), now));
+    } catch (e) {
+      console.error('command failed:', e.message);
+      await tell(`⚠️ ${cmd} may not have worked: ${e.message}. Please try again.`);
+    }
+    return ok();
+  }
+
+  try { await handleMember(env, chatId, cmd, arg, isOwner, now); } catch (e) { console.error('member cmd failed:', e.message); }
   return ok();
 }
 

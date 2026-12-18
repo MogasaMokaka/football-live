@@ -1,6 +1,6 @@
 // Saves matches and fills the sending queue. Rule: write only when something changed.
 import { fixedBot, topicGroup } from './competitions.js';
-import { LATE } from './format.js';
+import { hhmm, LATE } from './format.js';
 import { isDry, tellOwner } from './telegram.js';
 
 export const load = (row) => ({ ...row, state: { n: 0, goals: [], reds: [], seen: [], ...JSON.parse(row.state || '{}') } });
@@ -122,5 +122,34 @@ export async function alert(env, league, text, now) {
     await env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, text) VALUES (?,?,?,?,?,?)').bind(new Date(now * 1000).toISOString(), league, 'owner', 'alert', key, clean).run();
     return;
   }
-  await tellOwner(env, `⚠️ Football Live (${league}): ${clean}${count > 1 ? `\nSeen ${count} times in total.` : ''}`);
+  await safeTellOwner(env, 'alert', `⚠️ Football Live (${league}): ${clean}${count > 1 ? `\nSeen ${count} times in total.` : ''}`, now);
+}
+
+// Records a private alert/report that could not be delivered via Telegram, so GitHub Actions fails and emails the owner.
+export async function recordUndelivered(env, kind, text, now) {
+  if (isDry(env)) return;
+  try {
+    await env.DB.prepare('INSERT INTO undelivered_alerts (at, kind, text) VALUES (?,?,?)').bind(now, kind, String(text).slice(0, 1500)).run();
+  } catch (e) { console.error('undelivered log failed:', e.message); }
+}
+
+// Sends any previously undelivered alerts in one combined message when Telegram is reachable again.
+export async function flushUndelivered(env, now = Math.floor(Date.now() / 1000)) {
+  if (isDry(env)) return 0;
+  let rows;
+  try { rows = (await env.DB.prepare('SELECT id, at, text FROM undelivered_alerts ORDER BY id LIMIT 20').all()).results; } catch { return 0; }
+  if (!rows.length) return 0;
+  const body = `📬 Missed alerts (${rows.length}):\n` + rows.map((r) => `• [${hhmm(r.at)}] ${r.text.replace(/\s+/g, ' ').slice(0, 180)}`).join('\n');
+  const res = await tellOwner(env, body.slice(0, 4000));
+  if (!res.ok) return 0;
+  await env.DB.prepare(`DELETE FROM undelivered_alerts WHERE id IN (${rows.map(() => '?').join(',')})`).bind(...rows.map((r) => r.id)).run();
+  return rows.length;
+}
+
+// Sends a private message to the owner; records it as undelivered on failure, or flushes missed alerts on success.
+export async function safeTellOwner(env, kind, text, now = Math.floor(Date.now() / 1000)) {
+  const r = await tellOwner(env, text);
+  if (r.ok) await flushUndelivered(env, now);
+  else if (!isDry(env)) await recordUndelivered(env, kind, text, now);
+  return r;
 }

@@ -25,11 +25,14 @@ const GUIDE = `<h2>⚽ Welcome to Football Live</h2>
 <h3>📍 General</h3>
 <ul>
 <li>🌅 <b>Morning</b>: today's games across all competitions and the big one</li>
+<li>📊 <b>Poll</b>: "Who wins?" poll ~60 minutes before the day's big game, closed with results at full-time</li>
 <li>🔴 <b>Live scores board</b>: one message, updated every 5 minutes (and right after goals)</li>
 <li>🔥 <b>Big moments</b>: late goals, hat-tricks, comebacks, cup upsets, shootouts, leaders dropping points</li>
 <li>🌙 <b>Night</b>: all the day's results</li>
 <li>🗓 <b>Monday</b>: weekend round-up</li>
 </ul>
+<h3>💬 Private commands</h3>
+<p>Open <b>@jaqcusgeneralbot</b> and send <code>/help</code> for live scores, upcoming kickoffs, standings tables and top scorers on demand.</p>
 <h3>⚽ League &amp; domestic cup topics ${ENGLAND} 🇪🇸 🇮🇹 🇩🇪 🇫🇷</h3>
 <p>Includes domestic cups and super cups (FA Cup, Carabao Cup, Copa del Rey, Coppa Italia, DFB-Pokal, Coupe de France and national super cups), clearly labelled inside each country's topic.</p>
 <ul>

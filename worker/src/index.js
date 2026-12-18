@@ -2,9 +2,9 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { ALL_COMPS, LEAGUES, TABLE_COMPS } from './competitions.js';
 import { isCpu, runBoard, runLate, runLeague, runSummary, runTable } from './core.js';
 import { firstReport, resultsFeed, webhook } from './control.js';
-import { dispatchDaily, healthReport } from './ops.js';
+import { dispatchDaily, healthReport, weeklyReport } from './ops.js';
 import { flush } from './sender.js';
-import { alert, meter } from './store.js';
+import { alert, flushUndelivered, meter } from './store.js';
 import { isDry, tellOwner } from './telegram.js';
 import { watch } from './watch.js';
 
@@ -28,6 +28,7 @@ export class Runner extends WorkerEntrypoint {
   board(clocks, before) { return runBoard(this.env, clocks, before, seconds()); }
   dispatch() { return dispatchDaily(this.env); }
   health(usage) { return healthReport(this.env, usage, seconds()); }
+  weekly() { return weeklyReport(this.env, seconds()); }
   startClock(recheck) { return clock(this.env).start(recheck); }
 }
 
@@ -60,6 +61,8 @@ export class Clock extends DurableObject {
     const minute = Math.floor(Date.now() / 60000);
     if (minute === this.minute) return;
     this.minute = minute;
+    // Heartbeat once per minute (even when idle) so the backup GitHub workflow detects a dead Worker within 20 min.
+    try { await this.env.DB.prepare("INSERT INTO settings (key, value) VALUES ('heartbeat', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(String(seconds())).run(); } catch (e) { console.error('heartbeat failed:', e.message); }
     try { await this.extras(seconds()); } catch (e) { console.error('extras failed:', e.message); }
   }
   // Every 15 minutes: start the daily posts on GitHub (its own timer is only the backup). At 07:30: the health report.
@@ -71,6 +74,7 @@ export class Clock extends DurableObject {
       x.tries = r.ok ? 0 : (x.tries || 0) + 1;
       // Two more tries in the next minutes, then the owner is told and the next quarter starts fresh.
       if (r.ok || r.final || x.tries >= 3) { x.slot = slot; x.tries = 0; if (!r.ok) await alert(this.env, 'general', `The daily posts could not be started. ${r.error}`, now); }
+      await flushUndelivered(this.env, now).catch(() => {});
     }
     const since = now % 86400;
     if (!isDry(this.env) && x.health !== day && since >= 4.5 * 3600 && since < 9 * 3600) {
@@ -79,13 +83,23 @@ export class Clock extends DurableObject {
       if (r.usage) await this.record(r.usage.r, r.usage.w);
       if (r.ok) x.health = day; else await alert(this.env, 'general', `The health report failed: ${r.error}`, now);
     }
+    // Monday ~07:45 EAT (04:45 UTC): weekly private summary.
+    if (!isDry(this.env) && new Date(now * 1000).getUTCDay() === 1 && x.weekly !== day && since >= 4.75 * 3600 && since < 9 * 3600) {
+      const r = await SELF.weekly().catch((e) => ({ ok: false, error: e.message }));
+      if (r.usage) await this.record(r.usage.r, r.usage.w);
+      if (r.ok) x.weekly = day; else await alert(this.env, 'general', `The weekly summary failed: ${r.error}`, now);
+    }
     if (JSON.stringify(x) !== before) await this.ctx.storage.put('extras', x);
   }
   // Daily totals for /status. Cloudflare's limits reset at midnight UTC.
   async record(r, w, espn = {}, error = 0, cpu = 0, cut = 0) {
     const day = new Date().toISOString().slice(0, 10), old = await this.usage();
     const u = old?.day === day ? old : { day, r: 0, w: 0, espn: old?.espn };
-    if (old && old !== u) await this.ctx.storage.put('usage:prev', old); // kept for the health report
+    if (old && old !== u) {
+      await this.ctx.storage.put('usage:prev', old); // kept for the health report
+      await this.env.DB.prepare('INSERT INTO daily_usage (day, reads, writes, cpu, cut, peak_r, peak_w) VALUES (?,?,?,?,?,?,?) ON CONFLICT (day) DO UPDATE SET reads=excluded.reads, writes=excluded.writes, cpu=excluded.cpu, cut=excluded.cut, peak_r=excluded.peak_r, peak_w=excluded.peak_w')
+        .bind(old.day, old.r || 0, old.w || 0, old.cpu || 0, old.cut || 0, old.peak?.r?.c || 0, old.peak?.w?.c || 0).run().catch(() => {});
+    }
     // The busiest hour of the day for reads and writes.
     const h = new Date().getUTCHours(), hour = u.hour?.h === h ? { h, r: u.hour.r + r, w: u.hour.w + w } : { h, r, w };
     const peak = Object.fromEntries(['r', 'w'].map((k) => [k, hour[k] > (u.peak?.[k]?.c || 0) ? { h, c: hour[k] } : u.peak?.[k] || { h, c: 0 }]));

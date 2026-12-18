@@ -1,0 +1,164 @@
+// Tests for Phases 2, 3, and 4: member private commands, weekly summary, backup alert path & heartbeat.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { checkHeartbeat } from '../../actions/heartbeat.mjs';
+import { hashChat } from '../src/commands.js';
+import { status, webhook } from '../src/control.js';
+import { buildWeeklyText, weeklyReport } from '../src/ops.js';
+import { alert, flushUndelivered, safeTellOwner } from '../src/store.js';
+import { fakeD1, fakeTelegram } from './replay.mjs';
+
+const test = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { console.log('FAIL', name, '\n', e.stack.slice(0, 1000)); process.exitCode = 1; } };
+const SECRET = 's3cret';
+const req = (body) => new Request('https://x.dev/telegram', { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': SECRET }, body: JSON.stringify(body) });
+
+await test('member commands: /help visibility, /live, /next, /table, /topscorers cache, callbacks, privacy', async () => {
+  const now = 1_800_000_000;
+  const tg = fakeTelegram(() => now);
+  let espnStatsCalls = 0, espnTableCalls = 0;
+  globalThis.fetch = async (u, i) => {
+    if (u.includes('/statistics')) {
+      espnStatsCalls++;
+      return new Response(JSON.stringify({ stats: [
+        { name: 'goalsLeaders', leaders: [{ athlete: { displayName: 'Haaland', team: { abbreviation: 'MCI' } }, displayValue: '20' }] },
+        { name: 'assistsLeaders', leaders: [{ athlete: { displayName: 'Salah', team: { abbreviation: 'LIV' } }, displayValue: '12' }] },
+      ] }));
+    }
+    if (u.includes('/standings')) {
+      espnTableCalls++;
+      return new Response(JSON.stringify({ children: [{ standings: { entries: [
+        { team: { id: '359', shortDisplayName: 'Arsenal', abbreviation: 'ARS' }, stats: [{ name: 'rank', value: 1 }, { name: 'gamesPlayed', value: 10 }, { name: 'wins', value: 8 }, { name: 'ties', value: 1 }, { name: 'losses', value: 1 }, { name: 'pointDifferential', value: 15 }, { name: 'points', value: 25 }] },
+      ] } }] }));
+    }
+    return new Response(JSON.stringify(tg.handle(u, JSON.parse(i.body))));
+  };
+  const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
+  const say = (chatId, text, extra = {}) => webhook(req({ message: { text, chat: { id: chatId, type: 'private' }, from: { id: chatId }, ...extra } }), env, async () => null, now);
+
+  // Member /help hides owner commands; owner /help shows them
+  await say(101, '/help');
+  assert.match(tg.calls.at(-1).text, /\/live/);
+  assert.ok(!tg.calls.at(-1).text.includes('/pause'));
+  await say(42, '/help');
+  assert.match(tg.calls.at(-1).text, /\/pause/);
+
+  // Non-owner /pause silently ignored; group & bot ignored; plain text ignored
+  const before = tg.calls.length;
+  await say(101, '/pause');
+  await say(101, 'hello there');
+  await webhook(req({ message: { text: '/live', chat: { id: -999, type: 'supergroup' }, from: { id: 101 } } }), env, async () => null, now);
+  await webhook(req({ message: { text: '/live', chat: { id: 102, type: 'private' }, from: { id: 102, is_bot: true } } }), env, async () => null, now);
+  assert.equal(tg.calls.length, before);
+
+  // Unknown command
+  await say(101, '/doesnotexist');
+  assert.match(tg.calls.at(-1).text, /Unknown command/);
+
+  // /live and /next
+  env.DB.raw.prepare("INSERT INTO matches (event_id, league, home, away, home_short, away_short, kickoff_utc, status, home_score, away_score, clock, updated_at) VALUES ('1','uefa.champions','Real Madrid','PSG','Real Madrid','PSG',?,'live',2,1,'67''',0)").run(now - 3600);
+  env.DB.raw.prepare("INSERT INTO matches (event_id, league, home, away, home_short, away_short, kickoff_utc, status, updated_at) VALUES ('2','eng.fa','Arsenal','Leeds','Arsenal','Leeds',?,'pre',0)").run(now + 7200);
+  await say(101, '/live');
+  assert.match(tg.calls.at(-1).text, /🏆 Champions League[\s\S]*Real Madrid <b>2–1<\/b> PSG/);
+  await say(101, '/next');
+  assert.match(tg.calls.at(-1).text, /Arsenal vs Leeds.*🏆 FA Cup/);
+
+  // /table buttons + callback + 10-min cache
+  await say(101, '/table');
+  assert.ok(tg.calls.at(-1).reply_markup?.inline_keyboard?.length >= 4);
+  await webhook(req({ callback_query: { id: 'cb1', data: 'table:eng.1', from: { id: 101 }, message: { chat: { id: 101, type: 'private' } } } }), env, async () => null, now);
+  assert.equal(espnTableCalls, 1);
+  assert.match(tg.calls.at(-1).text, /Premier League table/);
+  await say(101, '/table pl');
+  assert.equal(espnTableCalls, 1); // served from cache!
+
+  // /topscorers + 10-min cache
+  await say(101, '/topscorers pl');
+  assert.equal(espnStatsCalls, 1);
+  assert.match(tg.calls.at(-1).text, /Haaland/);
+  await say(101, '/topscorers epl');
+  assert.equal(espnStatsCalls, 1); // served from cache!
+
+  // Privacy: raw chat ID 101 is NOT stored in cmd_users; only its hash
+  const users = env.DB.raw.prepare('SELECT chat_hash FROM cmd_users').all();
+  assert.equal(users.length, 2); // 101 and 42
+  const h101 = await hashChat(101);
+  assert.ok(users.some((u) => u.chat_hash === h101));
+  assert.ok(!users.some((u) => u.chat_hash === '101'));
+  const st = await status(env, null, now);
+  assert.match(st, /Private chat users: 2/);
+});
+
+await test('member commands: rate limit 10/min with single warning', async () => {
+  const now = 1_800_000_000;
+  const tg = fakeTelegram(() => now);
+  globalThis.fetch = async (u, i) => new Response(JSON.stringify(tg.handle(u, JSON.parse(i.body))));
+  const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
+  const say = (t) => webhook(req({ message: { text: '/live', chat: { id: 555, type: 'private' }, from: { id: 555 } } }), env, async () => null, t);
+  for (let i = 0; i < 10; i++) await say(now);
+  assert.equal(tg.calls.length, 10);
+  await say(now); // 11th -> polite warning
+  assert.equal(tg.calls.length, 11);
+  assert.match(tg.calls.at(-1).text, /Slow down/);
+  await say(now); // 12th -> silently dropped
+  assert.equal(tg.calls.length, 11);
+  await say(now + 60); // next minute -> allowed again
+  assert.equal(tg.calls.length, 12);
+});
+
+await test('weekly summary: healthy vs issues verdict, metrics, polls, commands', async () => {
+  const now = Math.floor(Date.parse('2026-12-21T04:45:00Z') / 1000); // Monday 07:45 EAT
+  const prev = now - 2 * 86400;
+  const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G' };
+  const iso = new Date(prev * 1000).toISOString();
+  env.DB.raw.prepare("INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES (?,'eng.1','main','goal','post','x')").run(iso);
+  env.DB.raw.prepare("INSERT INTO matches (event_id, league, bot, home, away, kickoff_utc, status, state, updated_at) VALUES ('1','eng.1','eng.1','A','B',?,'done',?,0)").run(prev, JSON.stringify({ goals: [{ n: 1, d: "10'", w: prev + 600 }] }));
+  env.DB.raw.prepare("INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, posted_at, sent_at) VALUES ('1:goal:1','1','eng.1','goal','main','sent',?,?)").run(prev, prev + 680);
+  env.DB.raw.prepare("INSERT INTO daily_usage VALUES (?,?,?,?,?,?,?)").run('2026-12-19', 120000, 18000, 0, 0, 30000, 5000);
+  env.DB.raw.prepare("INSERT INTO cmd_users VALUES ('h1', ?, ?, 5)").run(prev, prev);
+  env.DB.raw.prepare("INSERT INTO cmd_stats VALUES ('2026-12-19', 5)").run();
+  env.DB.raw.prepare("INSERT INTO daily_posts (post_key, bot, message_id, posted_at, text) VALUES ('poll:20261219','general',99,?,?)").run(prev, JSON.stringify({ closed: true, total: 42 }));
+  const okText = await buildWeeklyText(env, now);
+  assert.match(okText, /✅ All healthy/);
+  assert.match(okText, /avg 80 s, median 80 s/);
+  assert.match(okText, /120,000 reads.*18,000 writes/);
+  assert.match(okText, /5 commands by 1 active user/);
+  assert.match(okText, /1 posted, 1 closed, 42 total votes/);
+
+  // Add a CPU stop and alert -> verdict warns
+  env.DB.raw.exec("UPDATE daily_usage SET cpu=2 WHERE day='2026-12-19'; INSERT INTO errors VALUES ('eng.1:boom','eng.1','boom',1,1,9999999999,1,1)");
+  const badText = await buildWeeklyText(env, now);
+  assert.match(badText, /⚠️ Check: 2 CPU stop\(s\)/);
+});
+
+await test('backup alert path: failed tellOwner recorded, flushed in one combined message on recovery', async () => {
+  const now = 1_800_000_000;
+  let down = true;
+  const tg = fakeTelegram(() => now);
+  globalThis.fetch = async (u, i) => {
+    if (down) return new Response('Bad Gateway', { status: 502 });
+    return new Response(JSON.stringify(tg.handle(u, JSON.parse(i.body))));
+  };
+  const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G' };
+  const r1 = await safeTellOwner(env, 'alert', 'First failure', now);
+  const r2 = await safeTellOwner(env, 'health', 'Health failed', now + 60);
+  assert.equal(r1.ok, false);
+  assert.equal(r2.ok, false);
+  assert.equal(env.DB.raw.prepare('SELECT count(*) AS c FROM undelivered_alerts').get().c, 2);
+
+  // Recovery: flush sends ONE combined message and clears the table
+  down = false;
+  const flushed = await flushUndelivered(env, now + 120);
+  assert.equal(flushed, 2);
+  assert.equal(env.DB.raw.prepare('SELECT count(*) AS c FROM undelivered_alerts').get().c, 0);
+  const msg = tg.calls.at(-1).text;
+  assert.match(msg, /📬 Missed alerts \(2\):[\s\S]*First failure[\s\S]*Health failed/);
+});
+
+await test('heartbeat check logic: fresh, stale, missing, undelivered', async () => {
+  const now = 1_800_000_000;
+  assert.equal(checkHeartbeat(String(now - 60), 0, now).ok, true);
+  assert.equal(checkHeartbeat(String(now - 1200), 0, now).ok, true);
+  assert.equal(checkHeartbeat(String(now - 1201), 0, now).ok, false);
+  assert.equal(checkHeartbeat(null, 0, now).ok, false);
+  assert.equal(checkHeartbeat(String(now - 60), 1, now).ok, false);
+});

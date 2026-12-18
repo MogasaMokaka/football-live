@@ -5,10 +5,10 @@
 // - edits are simply tried again: doing one twice changes nothing;
 // - a post that may have arrived becomes "checking". Two minutes later the bot looks for it in the group (recover.js) and
 //   sends it again, with the late sign, only if it is certainly not there.
-import { call, tellOwner } from './telegram.js';
+import { call } from './telegram.js';
 import { hhmm, joinMoments, LEAGUE_NAMES, markLate, newHeader } from './format.js';
 import { KNOWN, LOW, search } from './recover.js';
-import { alert, isLiveTopic, logError, PAUSED, threads } from './store.js';
+import { alert, isLiveTopic, logError, PAUSED, safeTellOwner, threads } from './store.js';
 
 const CAP = [18, 18, 18, 15, 15, 12];  // messages per 60 s by priority; the last slots are kept free for goals and red cards
 const GAP_MS = 1100;                   // about one message per second in a chat
@@ -72,21 +72,21 @@ export async function flush(env, league, io) {
     save = [];
     await logError(env, league, error, now);
     if (!down.told && now - down.since >= OUTAGE) {
-      const r = await tellOwner(env, `⚠️ ${botName(league)} cannot post in the group since ${hhmm(down.since)}. It keeps trying every minute and you get a message when it works again.\n${error}`);
+      const r = await safeTellOwner(env, 'outage', `⚠️ ${botName(league)} cannot post in the group since ${hhmm(down.since)}. It keeps trying every minute and you get a message when it works again.\n${error}`, now);
       if (r.ok) await put('down', { ...down, told: 1 }).run();
     }
     return wait;
   };
   const leftOut = async (left) => {
     if (!left.length) return;
-    if (down) { down.left.push(...left); await put('down', down).run(); } else await tellOwner(env, `⚠️ ${botName(league)}: left out because they were too old after a sending problem:${listed(left)}`);
+    if (down) { down.left.push(...left); await put('down', down).run(); } else await safeTellOwner(env, 'outage', `⚠️ ${botName(league)}: left out because they were too old after a sending problem:${listed(left)}`, start);
   };
   const recovered = async () => {
     const d = down; down = null;
     await env.DB.batch([...save, forget('down', 'hold')]); save = [];
     const long = d.told || d.last - d.since >= OUTAGE, left = d.left.length ? `\nLeft out because they were too old:${listed(d.left)}` : '';
-    if (long) await tellOwner(env, `✅ ${botName(league)} works again. It could not post from ${hhmm(d.since)} to ${hhmm(d.last)}.${left}`);
-    else if (d.left.length) await tellOwner(env, `⚠️ ${botName(league)} had a short sending problem.${left}`);
+    if (long) await safeTellOwner(env, 'recovery', `✅ ${botName(league)} works again. It could not post from ${hhmm(d.since)} to ${hhmm(d.last)}.${left}`, start);
+    else if (d.left.length) await safeTellOwner(env, 'recovery', `⚠️ ${botName(league)} had a short sending problem.${left}`, start);
   };
 
   // Is the bot working again? It writes its newest message once more, unchanged, which nobody can see.
@@ -140,7 +140,7 @@ export async function flush(env, league, io) {
     if (down || left.some((x) => x !== 'km')) await leftOut(left);
     if (r.result !== 'absent' && !(r.result === 'found' && pending.length === 1)) {
       await logError(env, league, `unclear whether ${pending.length} message(s) arrived: ${pending.map((x) => x.key).join(', ')}`, start);
-      await tellOwner(env, `⚠️ ${botName(league)}: Telegram did not say whether these arrived and it cannot be found out, so they are not sent again. Please look in the group:${listed(pending.map((x) => (x.kind === 'moments' ? 'km' : label(x))))}`);
+      await safeTellOwner(env, 'unclear', `⚠️ ${botName(league)}: Telegram did not say whether these arrived and it cannot be found out, so they are not sent again. Please look in the group:${listed(pending.map((x) => (x.kind === 'moments' ? 'km' : label(x))))}`, start);
     }
     return 0; // the rest in a fresh run
   }
