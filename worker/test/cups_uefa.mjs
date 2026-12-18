@@ -76,7 +76,11 @@ await test('extra time: ET start, ET HT, FT (AET) and no false HT', async () => 
   applyBoard(m, baseEv({ name: 'STATUS_FINAL_AET', state: 'post', period: 4, clock: 7200, display: 'AET', homeScore: 2, awayScore: 1 }), now + 8800);
   const { ops: ftOps } = applySummary(m, { events: [], plays: [], rosters: {}, stats: {}, shootout: [], statusName: 'STATUS_FINAL_AET' }, now + 8810);
   const ft = ftOps.find((o) => o.kind === 'fulltime');
-  assert.ok(ft && ft.text.includes('Full-time (AET)'));
+  assert.ok(ft && ft.text.includes('Full-time (AET)') && ft.text.includes("1–1 after 90'"));
+  if (hasUp) {
+    const sAet = readSummary(fs.readFileSync(path.join(UP, 'esp.copa_del_rey_summary_401938068.json'), 'utf8'), false);
+    assert.deepEqual(sAet.ft90, [1, 1]);
+  }
 });
 
 await test('penalty shootout on real Copa del Rey 401938073: 7 Live kicks + FT won on pens + big moment', async () => {
@@ -105,6 +109,10 @@ await test('penalty shootout on real Copa del Rey 401938073: 7 Live kicks + FT w
   const kicks2 = k2.filter((o) => o.kind === 'pen_kick');
   assert.equal(kicks2.length, 4);
   assert.match(kicks2.at(-1).text, /Penalties: .*<b>1–3<\/b>/);
+  assert.match(kicks1[0].text, /Kick 1 —/);
+  assert.ok(!kicks1[0].text.includes('sudden death'));
+  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 5, ok: true }, [5, 4]), /Kick 5 —/);
+  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 6, ok: false }, [5, 5]), /Kick 6 · sudden death — ❌ MISSED/);
   const ft = k2.find((o) => o.kind === 'fulltime');
   assert.ok(ft && ft.text.includes('won 3–1 on penalties'));
   const big = k2.find((o) => o.kind === 'big' && o.text.includes('Shootout drama'));
@@ -179,4 +187,12 @@ await test('Phase 6: /results default vs ?all=1, competition field, /status bot 
   await healthReport(env, null, now);
   assert.match(tg.owner.at(-1), /New auto team codes \(1\): Wrexham → WRX \(eng\.fa\)/);
   assert.equal(env.DB.raw.prepare("SELECT count(*) AS c FROM settings WHERE key LIKE 'newcode:%'").get().c, 0);
+
+  // General board & big moments name every competition (including Champions League with trophy).
+  const ucl = baseMatch({ league: 'uefa.champions', status: 'live', home_score: 2, away_score: 1, clock: "88'" });
+  const bd = F.board([ucl, baseMatch({ league: 'eng.fa', status: 'pre', kickoff_utc: now + 3600 })], {}, now);
+  assert.match(bd.text, /<b>🏆 Champions League<\/b>/);
+  assert.match(bd.text, /<b>🏆 FA Cup<\/b>/);
+  assert.match(F.big(ucl, ucl.state, 'late', { t: 'home', name: 'Saka', d: "88'", s: [2, 1] }), /🏆 Champions League/);
+  assert.match(F.big(ucl, { ...ucl.state, pen: [4, 3] }, 'shootout', { t: 'home' }), /🏆 Champions League/);
 });

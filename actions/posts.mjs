@@ -1,5 +1,5 @@
 // Texts of the daily posts, as Telegram rich HTML. Only reads what it is given: no network, no database.
-import { ALL_COMPS, compLabel, compName, LEAGUES } from '../worker/src/competitions.js';
+import { ALL_COMPS, compLabel, compName, generalName, LEAGUES } from '../worker/src/competitions.js';
 import { LEAGUE_NAMES, esc, hhmm, kickoffDay, scorer } from '../worker/src/format.js';
 import { isBig, rankOf, tableHtml } from '../worker/src/table.js';
 
@@ -43,7 +43,7 @@ export function fixtures(league, day, games, last) {
 export function overview(day, games, tables) {
   const list = games.filter((g) => !off(g)), big = bigGame(list, tables);
   const lines = ALL_COMPS.map((l) => list.filter((g) => g.league === l)).filter((x) => x.length)
-    .map((x) => `<li><b>${compLabel(x[0].league) || compName(x[0].league)}</b>: ${n(x.length, 'game')}, ${x.length > 1 ? 'first at' : 'at'} ${hhmm(Math.min(...x.map((g) => g.kickoff)))}</li>`);
+    .map((x) => `<li><b>${generalName(x[0].league)}</b>: ${n(x.length, 'game')}, ${x.length > 1 ? 'first at' : 'at'} ${hhmm(Math.min(...x.map((g) => g.kickoff)))}</li>`);
   return `<h3>📅 ${longDay(day)} · ${n(list.length, 'game')} today</h3><ul>${lines.join('')}</ul>`
     + (big ? `<p>🔥 <b>Big game:</b> ${esc(big.g.homeShort)} (${ordinal(big.h)}) vs ${esc(big.g.awayShort)} (${ordinal(big.a)}), ${hhmm(big.g.kickoff)}</p>` : '') + '<p>Times: Dar es Salaam.</p>';
 }
@@ -61,7 +61,7 @@ export function dayResults(day, games) {
   const done = games.filter(played), total = done.reduce((a, g) => a + g.homeScore + g.awayScore, 0);
   const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${score(g)}${finished(g) ? scoreExtra(g) : ` (still playing, ${esc(g.display)})`}`);
   const groups = ALL_COMPS.map((l) => games.filter((g) => g.league === l)).filter((x) => x.length)
-    .map((x) => `<p><b>${compLabel(x[0].league) || compName(x[0].league)}</b><br>${x.map(line).join('<br>')}</p>`);
+    .map((x) => `<p><b>${generalName(x[0].league)}</b><br>${x.map(line).join('<br>')}</p>`);
   const margin = (g) => Math.abs(g.homeScore - g.awayScore), best = Math.max(0, ...done.map(margin));
   // A one-goal win is not worth a headline. Equal margins: the match with more goals.
   const win = best >= 2 && done.filter((g) => margin(g) === best).sort((a, b) => b.homeScore + b.awayScore - a.homeScore - a.awayScore)[0];
@@ -76,7 +76,7 @@ export function dayResults(day, games) {
 // leagues: [{ league, table, scorers, assists, next }], extras: [{ league, games }] for cups/UEFA/intl.
 export function roundUp(leagues, extras = []) {
   const names = (l) => (l.names.length > 3 ? `${l.names.length} players` : l.names.map(esc).join(', '));
-  const extraBlock = extras.length ? extras.map((x) => `<p><b>${compLabel(x.league) || compName(x.league)}</b><br>${x.games.slice(0, 12).map((g) => `${score(g)}${scoreExtra(g)}`).join('<br>')}${x.games.length > 12 ? `<br>… and ${x.games.length - 12} more` : ''}</p>`).join('') : '';
+  const extraBlock = extras.length ? extras.map((x) => `<p><b>${generalName(x.league)}</b><br>${x.games.slice(0, 12).map((g) => `${score(g)}${scoreExtra(g)}`).join('<br>')}${x.games.length > 12 ? `<br>… and ${x.games.length - 12} more` : ''}</p>`).join('') : '';
   return `<h3>🗓 Weekend round-up</h3>${leagues.map((x) => {
     const [a, b] = x.table, gap = a.pts - b.pts;
     return `<p><b>${LEAGUE_NAMES[x.league]}</b><br>🥇 ${esc(a.name)}, ${n(a.pts, 'point')} (${gap ? `${gap} ahead of ${esc(b.name)}` : `level with ${esc(b.name)}`})`

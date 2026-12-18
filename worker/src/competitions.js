@@ -44,6 +44,7 @@ export const TABLE_COMPS = COMPETITIONS.filter((c) => c.table).map((c) => c.slug
 export const compOf = (slug) => COMP[slug] || null;
 export const compName = (slug) => COMP[slug]?.name || slug;
 export const compLabel = (slug) => COMP[slug]?.label || null;
+export const generalName = (slug) => COMP[slug]?.label || (slug === 'uefa.champions' ? '🏆 Champions League' : compName(slug));
 export const compType = (slug) => COMP[slug]?.type || 'league';
 export const isCup = (slug) => COMP[slug]?.type === 'cup';
 export const isUefa = (slug) => COMP[slug]?.type === 'uefa';

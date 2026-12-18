@@ -162,7 +162,7 @@ export function applyBoard(m, ev, now) {
   if (first && !late && phase === 'live') {
     ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m), { at: -1 }));
   }
-  if ((isEt || isEtHt) && !S.et) { S.et = 1; }
+  if ((isEt || isEtHt) && !S.et) { S.et = 1; S.ft90 ??= [ev.homeScore, ev.awayScore]; }
   if (isEt && !S.etStart && !/END_OF_REGULATION/i.test(ev.name) && (ev.period === 3 || /FIRST_HALF_EXTRA|EXTRA_TIME/i.test(ev.name))) {
     S.etStart = 1;
     ops.push(op('et_start', 'post', `${m.event_id}:et`, F.etStart(m), { at: 9090 }));
@@ -473,6 +473,7 @@ export function applySummary(m, s, now) {
 
   // --- penalty shootout kicks (one message per kick in Live only, with running score)
   if (s.pen) S.pen = s.pen;
+  if (s.ft90) S.ft90 = s.ft90;
   if (/FINAL_AET/i.test(s.statusName || '')) { S.aet = 1; S.et = 1; }
   if (s.shootout?.length) {
     S.kicks ??= [];

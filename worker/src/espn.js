@@ -86,10 +86,13 @@ export function parseSummary(json) {
     pid: sh.playerId || null, name: sh.player || null, n: sh.shotNumber || 0, ok: !!sh.didScore,
   }))).sort((a, b) => (Number(a.id) - Number(b.id)) || (a.n - b.n));
   const penScore = [home, away].map((t) => t.shootoutScore);
+  const ls = [home, away].map((t) => (t.linescores || []).map((x) => x?.displayValue));
+  const ft90 = ls.every((a) => a.length >= 3 && /^\d+$/.test(a[0] ?? '') && /^\d+$/.test(a[1] ?? ''))
+    ? ls.map((a) => Number(a[0]) + Number(a[1])) : null;
   const ht = [home, away].map((t) => t.linescores?.[0]?.displayValue);
   const score = [home, away].map((t) => t.score);
   return {
-    events, plays, rosters, stats, shootout,
+    events, plays, rosters, stats, shootout, ft90,
     pen: penScore.every((x) => x != null) ? penScore.map(Number) : null,
     statusName: c.status?.type?.name || '',
     ht: ht.every((x) => x != null) ? ht.map(Number) : null,

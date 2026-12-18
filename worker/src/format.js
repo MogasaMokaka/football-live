@@ -1,7 +1,7 @@
 // Every message text, as HTML: ordinary messages use Telegram's HTML parse mode, rich ones its rich HTML. Escape every name.
 // A match shows ESPN's short team names; the full names stay in m.home and m.away.
 import { knownCode, newCode } from './codes.js';
-import { ALL_COMPS, compLabel, compName, compOf } from './competitions.js';
+import { ALL_COMPS, compLabel, compName, compOf, generalName } from './competitions.js';
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -53,7 +53,10 @@ export const redOff = (m, r) => `↩️ ${prefix(m)}${title(m)} | ${r.d} ${esc(r
 export const etStart = (m) => `⏱ EXTRA TIME | ${prefix(m)}${title(m)}${aggText(m)}`;
 export const etHalfTime = (m) => `⏸ Extra time HT | ${prefix(m)}${title(m)}${aggText(m)}`;
 export const penStart = (m) => `🎯 PENALTY SHOOTOUT | ${prefix(m)}${title(m)}${aggText(m)}`;
-export const penKick = (m, k, score) => `🎯 ${prefix(m)}${esc(k.name || 'Player')} (${esc(teamName(m, k.t))}) — ${k.ok ? '✅ SCORED' : '❌ MISSED'}\nPenalties: ${esc(teamName(m, 'home'))} <b>${score[0]}–${score[1]}</b> ${esc(teamName(m, 'away'))}`;
+export const penKick = (m, k, score) => {
+  const meta = [k.n ? `Kick ${k.n}` : null, k.n > 5 ? 'sudden death' : null].filter(Boolean).join(' · ');
+  return `🎯 ${prefix(m)}${esc(k.name || 'Player')} (${esc(teamName(m, k.t))})${meta ? ` · ${meta}` : ''} — ${k.ok ? '✅ SCORED' : '❌ MISSED'}\nPenalties: ${esc(teamName(m, 'home'))} <b>${score[0]}–${score[1]}</b> ${esc(teamName(m, 'away'))}`;
+};
 
 const num = (x) => (x == null ? null : Number(x));
 export function compactStats(stats) {
@@ -85,7 +88,8 @@ export function fullTime(m, S) {
     const hw = S.pen[0] >= S.pen[1], w = hw ? teamName(m, 'home') : teamName(m, 'away'), hi = Math.max(...S.pen), lo = Math.min(...S.pen);
     penLine = `<p>🎯 <b>${esc(w)}</b> won ${hi}–${lo} on penalties</p>`;
   }
-  let s = `<h3>🏁 Full-time${aet}: ${title(m)}</h3><p>${displayComp(m)}${S.ht ? ` | Half-time ${S.ht[0]}–${S.ht[1]}` : ''}${aggText(m)}${replayText(m)}</p>${penLine}${inOrder(items)}`;
+  const after90 = (S.et || S.aet) && S.ft90 ? ` | ${S.ft90[0]}–${S.ft90[1]} after 90'` : '';
+  let s = `<h3>🏁 Full-time${aet}: ${title(m)}</h3><p>${displayComp(m)}${S.ht ? ` | Half-time ${S.ht[0]}–${S.ht[1]}` : ''}${after90}${aggText(m)}${replayText(m)}</p>${penLine}${inOrder(items)}`;
   if (S.st) {
     s += table(m, S.st.slice(0, 4));
     if (S.st.length > 4) s += `<details><summary>More stats</summary>${table(m, S.st.slice(4))}</details>`;
@@ -119,7 +123,7 @@ export const newHeader = (text, header) => [header, ...text.split('\n').slice(1)
 
 // Big moments for the General topic. x is the goal or red card behind it, S the engine's memory of the match.
 export function big(m, S, type, x) {
-  const name = (t) => esc(teamName(m, t)), league = displayComp(m);
+  const name = (t) => esc(teamName(m, t)), league = generalName(m.league);
   if (type === 'upset') {
     const other = x.t === 'home' ? 'away' : 'home';
     const pen = S.pen ? ` (${Math.max(...S.pen)}–${Math.min(...S.pen)} on pens)` : '';
@@ -156,5 +160,5 @@ export function board(games, clocks, now) {
     return `${title(g)}${state}`;
   };
   return { over, text: [`<b>${over ? '🏁 Final scores' : '🔴 Live scores'} · ${kickoffDay(now)}</b>`,
-    ...ALL_COMPS.filter((l) => games.some((g) => g.league === l)).map((l) => `\n<b>${compLabel(l) || compName(l)}</b>\n${games.filter((g) => g.league === l).map(line).join('\n')}`)].join('\n') };
+    ...ALL_COMPS.filter((l) => games.some((g) => g.league === l)).map((l) => `\n<b>${generalName(l)}</b>\n${games.filter((g) => g.league === l).map(line).join('\n')}`)].join('\n') };
 }
