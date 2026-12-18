@@ -3,13 +3,13 @@
 // Try by hand: node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 [--print]
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { espnDay, parseBoard } from '../worker/src/espn.js';
+import { ALL_COMPS, COMPETITIONS, compOf, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
+import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
 import { call } from '../worker/src/telegram.js';
 import { bigGame, dayResults, finished, fixtures, nightResults, overview, roundUp } from './posts.mjs';
 
-const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
 const env = process.env, dry = env.DRY_RUN !== 'false';
 const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? null : process.argv[i + 1]; };
 const only = arg('--preview')?.split(','), print = process.argv.includes('--print');
@@ -33,13 +33,16 @@ const json = (url) => memo.get(url) ?? memo.set(url, (async () => {
   }
 })()).get(url);
 const games = async (league, day) => {
-  const raw = await json(`/site/v2/sports/soccer/${league}/scoreboard?dates=${day}`);
-  const forms = new Map(raw.events.map((e) => [e.id, Object.fromEntries(e.competitions[0].competitors.map((c) => [c.homeAway, c.form]))]));
-  return parseBoard(raw).map((g) => ({ ...g, league, homeShort: g.homeShort || g.home, awayShort: g.awayShort || g.away, homeForm: forms.get(g.id).home, awayForm: forms.get(g.id).away }));
+  const raw = await json(`/site/v2/sports/soccer/${league}/scoreboard?dates=${day}`).catch(() => ({ events: [] }));
+  const forms = new Map((raw.events || []).map((e) => [e.id, Object.fromEntries(e.competitions[0].competitors.map((c) => [c.homeAway, c.form]))]));
+  let list = parseBoard(raw).map((g) => ({ ...g, league, homeShort: g.homeShort || g.home, awayShort: g.awayShort || g.away, homeForm: forms.get(g.id)?.home, awayForm: forms.get(g.id)?.away }));
+  if (compOf(league)?.friendly) list = list.filter((g) => isNationalATeam(g.home) && isNationalATeam(g.away));
+  return list;
 };
-const all = async (day) => (await Promise.all(LEAGUES.map((l) => games(l, day)))).flat().sort((a, b) => a.kickoff - b.kickoff || (a.id > b.id ? 1 : -1));
-const table = async (league) => parseTable(await json(`/v2/sports/soccer/${league}/standings`), league);
-const tables = async (list) => Object.fromEntries(await Promise.all([...new Set(list.map((g) => g.league))].map(async (l) => [l, await table(l)])));
+const groupGames = async (slugs, day) => (await Promise.all(slugs.map((s) => games(s, day)))).flat().sort((a, b) => a.kickoff - b.kickoff || (a.id > b.id ? 1 : -1));
+const all = async (day) => groupGames(ALL_COMPS, day);
+const safeTable = async (league) => (TABLE_COMPS.includes(league) ? json(`/v2/sports/soccer/${league}/standings`).then((j) => parseTable(j, league)).catch(() => []) : []);
+const tables = async (list) => Object.fromEntries(await Promise.all([...new Set(list.map((g) => g.league).filter((l) => TABLE_COMPS.includes(l)))].map(async (l) => [l, await safeTable(l)])));
 async function lastMeeting(g) {
   const s = (await json(`/site/v2/sports/soccer/${g.league}/summary?event=${g.id}`)).seasonseries?.find((x) => x.type === 'head-to-head');
   const e = (s?.events || []).filter((x) => x.statusType?.completed && x.id !== g.id && !/friendl/i.test(x.competitionName || '')).sort((a, b) => Date.parse(b.date) - Date.parse(a.date))[0];
@@ -70,14 +73,21 @@ async function settled(list) {
 const anyPlayed = (list) => list.some((g) => g.state !== 'pre' && !/POSTPONED|CANCEL/.test(g.name));
 const started = (list) => list.every((g) => g.kickoff <= now);
 
+const TOPIC_GROUPS = [
+  ...LEAGUES.map((l) => ({ key: l, bot: l, topic: `topic:${l}:main`, table: l, slugs: [l, ...COMPETITIONS.filter((c) => c.country === l).map((c) => c.slug)] })),
+  { key: 'uefa.champions', bot: 'eng.1', topic: 'topic:uefa.champions:main', table: 'uefa.champions', slugs: ['uefa.champions'] },
+  { key: 'uefa.europa', bot: 'esp.1', topic: 'topic:uefa.europa:main', table: null, slugs: ['uefa.europa', 'uefa.europa.conf'] },
+  { key: 'international', bot: 'fra.1', topic: 'topic:international:main', table: null, slugs: COMPETITIONS.filter((c) => c.type === 'international').map((c) => c.slug) },
+];
 const posts = [];
 const add = (type, key, bot, topic, make) => { if (!only || only.includes(type)) posts.push({ type, key, bot, topic, make }); };
-for (const l of LEAGUES) add('A1', `A1:${l}:${today}`, l, `topic:${l}:main`, async () => {
+for (const tg of TOPIC_GROUPS) add('A1', `A1:${tg.key}:${today}`, tg.bot, tg.topic, async () => {
   if (hour < 8) return null;
-  const list = (await games(l, today)).filter((g) => !finished(g));
+  if (!toOwner && !known.topics[tg.topic]) return null;
+  const list = (await groupGames(tg.slugs, today)).filter((g) => !finished(g));
   if (!list.length || started(list)) return null;
-  const last = Object.fromEntries(await Promise.all(list.map(async (g) => [g.id, await lastMeeting(g).catch(() => null)])));
-  return fixtures(l, today, list, last);
+  const last = Object.fromEntries(await Promise.all(list.slice(0, 12).map(async (g) => [g.id, await lastMeeting(g).catch(() => null)])));
+  return fixtures(tg.key, today, list, last);
 });
 add('A2', `A2:${today}`, 'general', null, async () => {
   if (hour < 8) return null;
@@ -85,9 +95,10 @@ add('A2', `A2:${today}`, 'general', null, async () => {
   return !list.length || started(list) ? null : overview(today, list, await tables(list));
 });
 for (const day of hour < 14 ? [yesterday, today] : [today]) {
-  for (const l of LEAGUES) add('A3', `A3:${l}:${day}`, l, `topic:${l}:main`, async () => {
-    const list = await games(l, day);
-    return anyPlayed(list) && await settled(list) ? nightResults(l, day, list, await table(l)) : null;
+  for (const tg of TOPIC_GROUPS) add('A3', `A3:${tg.key}:${day}`, tg.bot, tg.topic, async () => {
+    if (!toOwner && !known.topics[tg.topic]) return null;
+    const list = await groupGames(tg.slugs, day);
+    return anyPlayed(list) && await settled(list) ? nightResults(tg.key, day, list, tg.table ? await safeTable(tg.table) : null) : null;
   });
   // 00:30 belongs to the match day before, which lasts until 07:00 or 08:00.
   const late = day === yesterday || hour >= 0.5 && hour < 8;
@@ -101,7 +112,8 @@ if (dar.getUTCDay() === 1 && hour >= 9 || only?.includes('A5')) add('A5', `A5:${
   for (const l of LEAGUES) {
     const list = (await Promise.all(weekend.map((d) => games(l, d)))).flat();
     if (!anyPlayed(list)) continue;
-    const t = await table(l), stats = (await json(`/site/v2/sports/soccer/${l}/statistics`)).stats || [];
+    const t = await safeTable(l), stats = (await json(`/site/v2/sports/soccer/${l}/statistics`)).stats || [];
+    if (!t.length) continue;
     const best = (name) => { const x = stats.find((s) => s.name === name)?.leaders || [], top = x[0]?.value; return top ? { value: top, names: x.filter((p) => p.value === top).map((p) => p.athlete.displayName) } : null; };
     // The next round: the first match day after today and the three days that follow it.
     const days = ((await json(`/site/v2/sports/soccer/${l}/scoreboard?dates=${today}`)).leagues[0].calendar || []).filter((d) => typeof d === 'string').map((d) => d.slice(0, 10).replace(/-/g, '')).sort().filter((d) => d > today);
@@ -109,7 +121,12 @@ if (dar.getUTCDay() === 1 && hour >= 9 || only?.includes('A5')) add('A5', `A5:${
     const big = bigGame((await Promise.all(round.map((d) => games(l, d)))).flat(), { [l]: t });
     out.push({ league: l, table: t, scorers: best('goalsLeaders'), assists: best('assistsLeaders'), next: big ? [big] : [] });
   }
-  return out.length ? roundUp(out) : null;
+  const extras = [];
+  for (const c of COMPETITIONS.filter((x) => x.type !== 'league')) {
+    const list = (await Promise.all(weekend.map((d) => games(c.slug, d)))).flat().filter((g) => g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name));
+    if (list.length) extras.push({ league: c.slug, games: list });
+  }
+  return out.length || extras.length ? roundUp(out, extras) : null;
 });
 
 // --- run

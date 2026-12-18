@@ -36,14 +36,19 @@ export function parseBoard(json) {
       id: d.athletesInvolved?.[0]?.id ?? null, name: d.athletesInvolved?.[0]?.displayName ?? null,
       v: d.clock?.value ?? 0, d: d.clock?.displayValue || '', og: d.ownGoal ? 1 : 0, pen: d.penaltyKick ? 1 : 0,
     }));
+    const agg = home.aggregateScore != null && away.aggregateScore != null ? [Number(home.aggregateScore), Number(away.aggregateScore)] : null;
+    const pen = home.shootoutScore != null && away.shootoutScore != null ? [Number(home.shootoutScore), Number(away.shootoutScore)] : null;
     return {
       id: e.id, kickoff: Math.floor(Date.parse(e.date) / 1000),
-      name: e.status.type.name, state: e.status.type.state,
+      name: e.status.type.name, state: e.status.type.state, period: e.status.period ?? 0,
       clock: e.status.clock || 0, display: e.status.displayClock || '',
       home: home.team.displayName, away: away.team.displayName, venue: c.venue?.fullName || null,
       homeShort: home.team.shortDisplayName || null, awayShort: away.team.shortDisplayName || null,
       homeCode: home.team.abbreviation, awayCode: away.team.abbreviation, homeId: home.team.id, awayId: away.team.id,
       homeScore: Number(home.score) || 0, awayScore: Number(away.score) || 0, details,
+      leg: c.leg?.value || null, agg, pen,
+      winner: home.winner ? 'home' : away.winner ? 'away' : null,
+      round: c.series?.title || c.notes?.[0]?.headline || null,
     };
   });
 }
@@ -76,9 +81,20 @@ export function parseSummary(json) {
   }
   const stats = {};
   for (const b of json.boxscore?.teams || []) if (b.homeAway) stats[b.homeAway] = Object.fromEntries((b.statistics || []).map((s) => [s.name, s.displayValue]));
+  const shootout = (json.shootout || []).flatMap((s) => (s.shots || []).map((sh) => ({
+    id: String(sh.id), t: s.id === home.team.id ? 'home' : 'away',
+    pid: sh.playerId || null, name: sh.player || null, n: sh.shotNumber || 0, ok: !!sh.didScore,
+  }))).sort((a, b) => (Number(a.id) - Number(b.id)) || (a.n - b.n));
+  const penScore = [home, away].map((t) => t.shootoutScore);
   const ht = [home, away].map((t) => t.linescores?.[0]?.displayValue);
   const score = [home, away].map((t) => t.score);
-  return { events, plays, rosters, stats, ht: ht.every((x) => x != null) ? ht.map(Number) : null, score: score.every((x) => /^\d+$/.test(x ?? '')) ? score.map(Number) : null };
+  return {
+    events, plays, rosters, stats, shootout,
+    pen: penScore.every((x) => x != null) ? penScore.map(Number) : null,
+    statusName: c.status?.type?.name || '',
+    ht: ht.every((x) => x != null) ? ht.map(Number) : null,
+    score: score.every((x) => /^\d+$/.test(x ?? '')) ? score.map(Number) : null,
+  };
 }
 
 // Most of the ~410 KB summary is odds, news, videos and links. Parsing only the needed sections saves most of the CPU.
@@ -89,7 +105,8 @@ const SECTIONS = {
   rosters: [',"rosters":[', /,"(?:news|article|videos|header)":/g],
   header: [',"header":{"id":', /,"(?:article|videos|news|seasonseries|keyEvents)":|(?<=\}),"wallclockAvailable":/g], // the header also has an inner wallclockAvailable
   keyEvents: [',"keyEvents":[', /,"commentary":/g],
-  commentary: [',"commentary":[', /,"(?:wallclockAvailable|meta|standings)":/g],
+  commentary: [',"commentary":[', /,"(?:shootout|wallclockAvailable|meta|standings)":/g],
+  shootout: [',"shootout":[', /,"(?:wallclockAvailable|meta|standings)":/g],
 };
 export function cut(text, wanted) {
   const out = {};
@@ -97,6 +114,8 @@ export function cut(text, wanted) {
     const [mark, next] = SECTIONS[key];
     const at = text.indexOf(mark);
     if (at < 0) {
+      // shootout appears as a boolean inside keyEvents items, so absence of the top-level array is normal.
+      if (key === 'shootout') continue;
       // Before kickoff some sections do not exist yet. Present under another shape means the layout changed.
       if (key === 'header' || text.includes(`"${key}":`)) return null;
       continue;
@@ -110,19 +129,34 @@ export function cut(text, wanted) {
   return out;
 }
 export function readSummary(text, withRosters) {
-  const wanted = ['boxscore', 'header', 'keyEvents', 'commentary', ...(withRosters ? ['rosters'] : [])];
+  const wanted = ['boxscore', 'header', 'keyEvents', 'commentary', 'shootout', ...(withRosters ? ['rosters'] : [])];
   try { const part = cut(text, wanted); if (part) return parseSummary(part); } catch { /* fall through to the full parse */ }
   console.log('summary layout changed: using the full parse');
   return parseSummary(JSON.parse(text));
 }
 
-// The fixture list, plus the next day with matches from the season calendar (null: none left, undefined: no calendar).
+// The fixture list, plus the next day with matches from the season calendar (null: none left, undefined: no calendar or inside a round).
 export async function fetchFixtures(league, day) {
   const json = JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`));
   const days = json.leagues?.[0]?.calendar;
-  const known = Array.isArray(days) && days.length > 0 && typeof days[0] === 'string';
-  return { list: parseBoard(json), next: known ? days.map((d) => d.slice(0, 10).replace(/-/g, '')).sort().find((d) => d >= day) ?? null : undefined };
+  let next;
+  if (Array.isArray(days) && days.length > 0) {
+    if (typeof days[0] === 'string') {
+      next = days.map((d) => d.slice(0, 10).replace(/-/g, '')).sort().find((d) => d >= day) ?? null;
+    } else if (Array.isArray(days[0]?.entries)) {
+      const entries = days.flatMap((d) => d.entries || []).filter((e) => e.startDate).map((e) => ({
+        start: e.startDate.slice(0, 10).replace(/-/g, ''),
+        end: (e.endDate || e.startDate).slice(0, 10).replace(/-/g, ''),
+      }));
+      if (entries.length && !entries.some((e) => day >= e.start && day <= e.end)) {
+        next = entries.map((e) => e.start).filter((s) => s > day).sort()[0] ?? null;
+      }
+    }
+  }
+  return { list: parseBoard(json), next };
 }
+// Filters out youth, women's, B, reserve, Olympic, or select sides from international friendlies.
+export const isNationalATeam = (name) => !/\b(U-?\d{2}|Under-\d+|Women|WNT|Olympic|XI|B|II|All[- ]Stars|Select|Legends|Reserves|Amateur|Futsal|Beach)\b/i.test(String(name || ''));
 export const fetchTable = async (league) => JSON.parse(await getText(`https://site.api.espn.com/apis/v2/sports/soccer/${league}/standings`));
 export const fetchBoard = async (league, day, fails) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`, fails)));
 export const fetchSummary = async (league, id, withRosters, fails, quick) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`, fails, quick), withRosters);

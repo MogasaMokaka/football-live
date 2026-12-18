@@ -19,6 +19,18 @@
     "fra.1": {
       "main": 16,
       "live": 17
+    },
+    "uefa.champions": {
+      "main": 1591,
+      "live": 1592
+    },
+    "uefa.europa": {
+      "main": 1593,
+      "live": 1594
+    },
+    "international": {
+      "main": 1595,
+      "live": 1596
     }
   },
   "guide_message_id": 30

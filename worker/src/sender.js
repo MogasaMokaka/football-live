@@ -8,7 +8,7 @@
 import { call, tellOwner } from './telegram.js';
 import { hhmm, joinMoments, LEAGUE_NAMES, markLate, newHeader } from './format.js';
 import { KNOWN, LOW, search } from './recover.js';
-import { alert, logError, PAUSED, threads } from './store.js';
+import { alert, isLiveTopic, logError, PAUSED, threads } from './store.js';
 
 const CAP = [18, 18, 18, 15, 15, 12];  // messages per 60 s by priority; the last slots are kept free for goals and red cards
 const GAP_MS = 1100;                   // about one message per second in a chat
@@ -20,7 +20,7 @@ const RETRY = [15, 30, 60];            // seconds to wait after the 1st, 2nd, 3r
 const OUTAGE = 300;                    // the owner is told once when a bot has failed for this long
 const CHECK_AFTER = 120;               // a message without a clear answer is looked for after this time
 const LATE_LIFE = 1800, LATE_AFTER = 120; // match posts older than this are left out; after an outage, older than this they get the late sign
-const MATCH_POSTS = new Set(['kickoff', 'goal', 'goal_off', 'red', 'red_off', 'var', 'halftime', 'fulltime', 'lineup']);
+const MATCH_POSTS = new Set(['kickoff', 'goal', 'goal_off', 'red', 'red_off', 'var', 'halftime', 'fulltime', 'lineup', 'et_start', 'et_ht', 'pen_start', 'pen_kick']);
 const EDIT_LIFE = 86400;
 const BIG_PER_HOUR = [6, 5, 4];        // big moments in General, by importance: the last places are for the biggest
 
@@ -40,7 +40,7 @@ export async function flush(env, league, io) {
         t.telegram_message_id AS target_id, t.status AS target_status, t.target AS joined_to, t.late AS target_late,
         q.kind='moments' AND EXISTS (SELECT 1 FROM posted_events f WHERE f.event_id=q.event_id AND f.kind IN ('halftime','fulltime') AND f.id>q.id) AS half_over
       FROM posted_events q LEFT JOIN posted_events t ON t.event_key = q.target
-      WHERE q.league=? AND q.status IN ('queued','sending','checking') ORDER BY q.prio, (q.prio=0 AND q.telegram_chat_thread='live'), q.id LIMIT 80`).bind(league),
+      WHERE q.league=? AND q.status IN ('queued','sending','checking') ORDER BY q.prio, (q.prio=0 AND (q.telegram_chat_thread='live' OR q.telegram_chat_thread LIKE '%:live')), q.id LIMIT 80`).bind(league),
     env.DB.prepare('SELECT sent_at FROM posted_events WHERE league=? AND sent_at>?').bind(league, start - 60),
     env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?,?,?)').bind(`hold:${league}`, `down:${league}`, `check:${league}`),
     ...(league === 'general' ? [env.DB.prepare("SELECT count(*) AS c FROM posted_events WHERE league='general' AND sent_at>? AND kind='big'").bind(start - 3600)] : []),
@@ -192,7 +192,7 @@ export async function flush(env, league, io) {
   for (const x of items) {
     if (x.gone) continue;
     // Nothing is joined across a goal or red card of the same match: the order would be lost.
-    if (x.topic === 'live' && x.action !== 'edit' && x.kind !== 'moments') perMatch.delete(x.event_id);
+    if (isLiveTopic(x.topic) && x.action !== 'edit' && x.kind !== 'moments') perMatch.delete(x.event_id);
     if (x.kind !== 'moments') continue;
     if (start - x.posted_at > MOMENT_LIFE) { drop(x, 'dropped'); if (down) left.push('km'); continue; }
     const first = perMatch.get(x.event_id);
@@ -250,6 +250,7 @@ export async function flush(env, league, io) {
       for (const k of ['text', 'parse_mode', 'link_preview_options']) delete msg[k];
       msg.message_id = targetId; msg.disable_notification = true;
     } else {
+      if (x.topic.includes(':') && !thread[x.topic]) { save.push(mark([x.key], 'failed')); problems.push(`${x.kind} not delivered: topic ${x.topic} ID missing`); continue; }
       msg.message_thread_id = thread[x.topic];
       if (targetId) msg.reply_parameters = { message_id: targetId, allow_sending_without_reply: true };
     }

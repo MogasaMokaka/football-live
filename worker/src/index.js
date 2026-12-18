@@ -1,5 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { LEAGUES, isCpu, runBoard, runLate, runLeague, runSummary, runTable } from './core.js';
+import { ALL_COMPS, LEAGUES, TABLE_COMPS } from './competitions.js';
+import { isCpu, runBoard, runLate, runLeague, runSummary, runTable } from './core.js';
 import { firstReport, resultsFeed, webhook } from './control.js';
 import { dispatchDaily, healthReport } from './ops.js';
 import { flush } from './sender.js';
@@ -37,7 +38,7 @@ export class Clock extends DurableObject {
   // recheck: IDs of finished matches to look at once more for late corrections.
   async start(recheck = []) {
     const mon = (await this.ctx.storage.get('mon')) || {};
-    await this.ctx.storage.put('mon', { ...mon, late: [...(mon.late || []), ...recheck.map((id) => [id, seconds(), 0])], wake: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])) }); // also makes every league look at the database again and checks every table
+    await this.ctx.storage.put('mon', { ...mon, late: [...(mon.late || []), ...recheck.map((id) => [id, seconds(), 0])], wake: {}, tables: Object.fromEntries(TABLE_COMPS.map((l) => [l, [0]])) }); // also makes every competition look at the database again and checks every table
     const had = await this.ctx.storage.getAlarm();
     if (!had) await this.ctx.storage.setAlarm(nextCheck(SLOW));
     return { alreadyRunning: !!had, next: new Date(await this.ctx.storage.getAlarm()).toISOString() };
@@ -98,11 +99,13 @@ export class Clock extends DurableObject {
   async tick() {
     // mon is everything the clock remembers: when each league is needed again (wake), which tables are due, the board
     // and what the alerts need. Leagues with nothing on are not run at all, so they cost no D1 reads.
-    const mon = { wake: {}, state: {}, tables: Object.fromEntries(LEAGUES.map((l) => [l, [0]])), board: {}, watch: {}, ...(await this.ctx.storage.get('mon')) };
-    mon.on ??= {}; mon.late ??= []; // on: leagues with a live match
+    const mon = { wake: {}, state: {}, tables: Object.fromEntries(TABLE_COMPS.map((l) => [l, [0]])), board: {}, watch: {}, ...(await this.ctx.storage.get('mon')) };
+    mon.on ??= {}; mon.late ??= []; // on: competitions with a live match
     const now = seconds(), { SELF } = this.env, minute = Math.floor(now / 60), full = mon.minute !== minute;
-    const due = LEAGUES.filter((l) => !(mon.wake[l] > now) && (full || mon.on[l]));
-    const table = full && LEAGUES.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
+    // Cap competitions per tick to stay safely under 50 subrequests; live matches and top-5 leagues go first.
+    const due = ALL_COMPS.filter((l) => !(mon.wake[l] > now) && (full || mon.on[l]))
+      .sort((a, b) => (mon.on[b] ? 2 : LEAGUES.includes(b) ? 1 : 0) - (mon.on[a] ? 2 : LEAGUES.includes(a) ? 1 : 0)).slice(0, 12);
+    const table = full && TABLE_COMPS.find((l) => mon.tables[l]?.some((t) => t <= now)); // one table a minute
     const late = full && mon.late.find((x) => x[1] <= now); // one late check a minute
     if (!due.length && !table && !late && !mon.board.live) return;
     mon.minute = minute;
@@ -119,8 +122,10 @@ export class Clock extends DurableObject {
       if (v.wake) mon.wake[l] = v.wake; else delete mon.wake[l];
       Object.assign(clocks, v.clocks);
       // Tables: before a match day starts, and twice after each full-time because ESPN needs a moment.
-      if (v.state === 'active' && mon.state[l] !== 'active') (mon.tables[l] ??= []).push(now);
-      if (v.ended) (mon.tables[l] ??= []).push(now + 180, now + 900);
+      if (TABLE_COMPS.includes(l)) {
+        if (v.state === 'active' && mon.state[l] !== 'active') (mon.tables[l] ??= []).push(now);
+        if (v.ended) (mon.tables[l] ??= []).push(now + 180, now + 900);
+      }
       if (v.state !== 'error') mon.state[l] = v.state;
       if (v.state !== 'error' || v.live) { if (v.live) mon.on[l] = 1; else delete mon.on[l]; }
       if (v.scored) mon.board.goal = 1;
@@ -135,7 +140,7 @@ export class Clock extends DurableObject {
       mon.late = mon.late.filter((x) => x !== late);
       try {
         const r = await SELF.late(late[0]); count(r.usage);
-        if (r.queued) await this.kick(r.league);
+        if (r.queued) await this.kick(r.bot || r.league);
         if (r.general) await this.kick('general');
       } catch (e) {
         if (late[2] < 3) mon.late.push([late[0], now + 600, late[2] + 1]); // ESPN failed: three more tries
@@ -145,7 +150,7 @@ export class Clock extends DurableObject {
     }
     if (table) {
       mon.tables[table] = mon.tables[table].filter((t) => t > now);
-      try { const t = await SELF.table(table); count(t.usage); if (t.queued) await this.kick(table); } catch (e) {
+      try { const t = await SELF.table(table); count(t.usage); if (t.queued) await this.kick(t.bot || table); } catch (e) {
         mon.tables[table].push(now + 600); if (isCpu(e)) cpu++;
         if (!/^ESPN/.test(e.message)) failed.push([table, `table: ${e.message}`]);
       }

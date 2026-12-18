@@ -15,7 +15,11 @@ export function newCode(abbreviation, name, taken) {
 // Codes for a whole league: { id: code }. teams: [{ id, abbreviation, name }]
 export function leagueCodes(league, teams) {
   const out = {}, taken = new Set();
-  for (const t of teams) { const c = knownCode(league, t.id); if (c) { out[t.id] = c; taken.add(c); } }
+  for (const t of teams) { const c = knownCode(league, t.id); if (c && !taken.has(c)) { out[t.id] = c; taken.add(c); } }
+  for (const t of teams) if (!out[t.id]) {
+    const any = Object.values(MAP).map((m) => m[t.id]?.code).find((c) => c && !taken.has(c));
+    if (any) { out[t.id] = any; taken.add(any); }
+  }
   for (const t of teams) if (!out[t.id]) { out[t.id] = newCode(t.abbreviation, t.name, taken); taken.add(out[t.id]); }
   return out;
 }

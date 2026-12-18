@@ -1,4 +1,5 @@
 // Texts of the daily posts, as Telegram rich HTML. Only reads what it is given: no network, no database.
+import { ALL_COMPS, compLabel, compName, LEAGUES } from '../worker/src/competitions.js';
 import { LEAGUE_NAMES, esc, hhmm, kickoffDay, scorer } from '../worker/src/format.js';
 import { isBig, rankOf, tableHtml } from '../worker/src/table.js';
 
@@ -20,6 +21,9 @@ export function bigGame(games, tables) {
     .filter((x) => isBig(x.h, x.a)).sort((x, y) => x.h + x.a - y.h - y.a || x.g.kickoff - y.g.kickoff)[0] || null;
 }
 
+const compTag = (g, baseLeague) => (g.league !== baseLeague && compLabel(g.league) ? `${compLabel(g.league)} · ` : '');
+const topicTitle = (slug) => LEAGUE_NAMES[slug] || { 'uefa.champions': 'Champions League', 'uefa.europa': 'Europa & Conference', international: 'Internationals' }[slug] || compName(slug);
+
 export function fixtures(league, day, games, last) {
   const list = games.filter((g) => !off(g));
   const meeting = (g) => {
@@ -28,34 +32,36 @@ export function fixtures(league, day, games, last) {
     const name = (t) => esc(t.id === g.homeId ? g.homeShort : g.awayShort);
     return `Last meeting: ${name(e.home)} ${e.home.score}–${e.away.score} ${name(e.away)}, ${new Intl.DateTimeFormat('en-GB', { ...DAR, day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(e.date))}`;
   };
-  const head = (g) => `<b>${hhmm(g.kickoff)} · ${esc(g.homeShort)} vs ${esc(g.awayShort)}</b>`;
+  const head = (g) => `<b>${hhmm(g.kickoff)} · ${compTag(g, league)}${esc(g.homeShort)} vs ${esc(g.awayShort)}</b>`;
   const venue = (g) => (g.venue ? `<br>📍 ${esc(g.venue)}` : '');
   const more = (g) => `${esc(g.homeShort)} ${form(g.homeForm)}<br>${esc(g.awayShort)} ${form(g.awayForm)}<br>${meeting(g)}`;
-  const title = `<h3>📅 ${LEAGUE_NAMES[league]} · ${longDay(day)}</h3>`, note = '<p>Last 5: 🟢 won ⚪ drew 🔴 lost, newest on the right. Times: Dar es Salaam.</p>';
+  const title = `<h3>📅 ${topicTitle(league)} · ${longDay(day)}</h3>`, note = '<p>Last 5: 🟢 won ⚪ drew 🔴 lost, newest on the right. Times: Dar es Salaam.</p>';
   if (list.length <= 3) return title + list.map((g) => `<p>${head(g)}${venue(g)}<br>${more(g)}</p>`).join('') + note;
-  return `${title}${list.map((g) => `<p>${head(g)}${venue(g)}</p>`).join('')}<details><summary>Form and last meetings</summary>${list.map((g) => `<p><b>${esc(g.homeShort)} vs ${esc(g.awayShort)}</b><br>${more(g)}</p>`).join('')}${note}</details>`;
+  return `${title}${list.map((g) => `<p>${head(g)}${venue(g)}</p>`).join('')}<details><summary>Form and last meetings</summary>${list.map((g) => `<p><b>${compTag(g, league)}${esc(g.homeShort)} vs ${esc(g.awayShort)}</b><br>${more(g)}</p>`).join('')}${note}</details>`;
 }
 
 export function overview(day, games, tables) {
   const list = games.filter((g) => !off(g)), big = bigGame(list, tables);
-  const lines = Object.keys(LEAGUE_NAMES).map((l) => list.filter((g) => g.league === l)).filter((x) => x.length)
-    .map((x) => `<li><b>${LEAGUE_NAMES[x[0].league]}</b>: ${n(x.length, 'game')}, ${x.length > 1 ? 'first at' : 'at'} ${hhmm(Math.min(...x.map((g) => g.kickoff)))}</li>`);
+  const lines = ALL_COMPS.map((l) => list.filter((g) => g.league === l)).filter((x) => x.length)
+    .map((x) => `<li><b>${compLabel(x[0].league) || compName(x[0].league)}</b>: ${n(x.length, 'game')}, ${x.length > 1 ? 'first at' : 'at'} ${hhmm(Math.min(...x.map((g) => g.kickoff)))}</li>`);
   return `<h3>📅 ${longDay(day)} · ${n(list.length, 'game')} today</h3><ul>${lines.join('')}</ul>`
     + (big ? `<p>🔥 <b>Big game:</b> ${esc(big.g.homeShort)} (${ordinal(big.h)}) vs ${esc(big.g.awayShort)} (${ordinal(big.a)}), ${hhmm(big.g.kickoff)}</p>` : '') + '<p>Times: Dar es Salaam.</p>';
 }
 
 const goals = (g) => g.details.filter((d) => d.goal);
+const scoreExtra = (g) => (g.pen ? ` (${g.pen[0]}–${g.pen[1]} pens)` : /FINAL_AET/i.test(g.name || '') ? ' (AET)' : '');
 export function nightResults(league, day, games, table) {
-  const line = (g) => `<li>${off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : score(g)}</li>`;
-  const scorers = games.filter((g) => played(g) && goals(g).length).map((g) => `<p><b>${esc(g.homeShort)} ${g.homeScore}–${g.awayScore} ${esc(g.awayShort)}</b><br>${goals(g).map((d) => `⚽ ${esc(d.d)} ${esc(scorer({ ...d, name: d.name }))} (${esc(d.t === 'home' ? g.homeShort : g.awayShort)})`).join('<br>')}</p>`);
-  return `<h3>🌙 ${LEAGUE_NAMES[league]} results · ${shortDay(day)}</h3><ul>${games.map(line).join('')}</ul>${scorers.length ? `<details><summary>Scorers</summary>${scorers.join('')}</details>` : ''}<h4>📊 Table</h4>${tableHtml(table)}`;
+  const line = (g) => `<li>${compTag(g, league)}${off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : score(g) + scoreExtra(g)}</li>`;
+  const scorers = games.filter((g) => played(g) && goals(g).length).map((g) => `<p><b>${compTag(g, league)}${esc(g.homeShort)} ${g.homeScore}–${g.awayScore} ${esc(g.awayShort)}${scoreExtra(g)}</b><br>${goals(g).map((d) => `⚽ ${esc(d.d)} ${esc(scorer({ ...d, name: d.name }))} (${esc(d.t === 'home' ? g.homeShort : g.awayShort)})`).join('<br>')}</p>`);
+  const tableBlock = table?.length ? `<h4>📊 Table</h4>${tableHtml(table, league)}` : '';
+  return `<h3>🌙 ${topicTitle(league)} results · ${shortDay(day)}</h3><ul>${games.map(line).join('')}</ul>${scorers.length ? `<details><summary>Scorers</summary>${scorers.join('')}</details>` : ''}${tableBlock}`;
 }
 
 export function dayResults(day, games) {
   const done = games.filter(played), total = done.reduce((a, g) => a + g.homeScore + g.awayScore, 0);
-  const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${score(g)}${finished(g) ? '' : ` (still playing, ${esc(g.display)})`}`);
-  const groups = Object.keys(LEAGUE_NAMES).map((l) => games.filter((g) => g.league === l)).filter((x) => x.length)
-    .map((x) => `<p><b>${LEAGUE_NAMES[x[0].league]}</b><br>${x.map(line).join('<br>')}</p>`);
+  const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${score(g)}${finished(g) ? scoreExtra(g) : ` (still playing, ${esc(g.display)})`}`);
+  const groups = ALL_COMPS.map((l) => games.filter((g) => g.league === l)).filter((x) => x.length)
+    .map((x) => `<p><b>${compLabel(x[0].league) || compName(x[0].league)}</b><br>${x.map(line).join('<br>')}</p>`);
   const margin = (g) => Math.abs(g.homeScore - g.awayScore), best = Math.max(0, ...done.map(margin));
   // A one-goal win is not worth a headline. Equal margins: the match with more goals.
   const win = best >= 2 && done.filter((g) => margin(g) === best).sort((a, b) => b.homeScore + b.awayScore - a.homeScore - a.awayScore)[0];
@@ -67,13 +73,14 @@ export function dayResults(day, games) {
     + (top.length ? `<p>⚽ <b>Top ${top.length > 1 ? 'scorers' : 'scorer'} of the day:</b> ${top.map((x) => `${esc(x.name)} (${esc(x.team)})`).join(', ')}, ${most} goals${top.length > 1 ? ' each' : ''}</p>` : '');
 }
 
-// leagues: [{ league, table, scorers, assists, next }], next = the best big games of the coming round.
-export function roundUp(leagues) {
+// leagues: [{ league, table, scorers, assists, next }], extras: [{ league, games }] for cups/UEFA/intl.
+export function roundUp(leagues, extras = []) {
   const names = (l) => (l.names.length > 3 ? `${l.names.length} players` : l.names.map(esc).join(', '));
+  const extraBlock = extras.length ? extras.map((x) => `<p><b>${compLabel(x.league) || compName(x.league)}</b><br>${x.games.slice(0, 12).map((g) => `${score(g)}${scoreExtra(g)}`).join('<br>')}${x.games.length > 12 ? `<br>… and ${x.games.length - 12} more` : ''}</p>`).join('') : '';
   return `<h3>🗓 Weekend round-up</h3>${leagues.map((x) => {
     const [a, b] = x.table, gap = a.pts - b.pts;
     return `<p><b>${LEAGUE_NAMES[x.league]}</b><br>🥇 ${esc(a.name)}, ${n(a.pts, 'point')} (${gap ? `${gap} ahead of ${esc(b.name)}` : `level with ${esc(b.name)}`})`
       + (x.scorers ? `<br>⚽ Most goals: ${names(x.scorers)}, ${x.scorers.value}` : '') + (x.assists ? `<br>🅰️ Most assists: ${names(x.assists)}, ${x.assists.value}` : '') + '</p>';
-  }).join('')}` + (leagues.some((x) => x.next.length) ? `<h4>🔥 Next big games</h4><ul>${leagues.flatMap((x) => x.next).sort((p, q) => p.g.kickoff - q.g.kickoff)
+  }).join('')}${extraBlock}` + (leagues.some((x) => x.next.length) ? `<h4>🔥 Next big games</h4><ul>${leagues.flatMap((x) => x.next).sort((p, q) => p.g.kickoff - q.g.kickoff)
     .map(({ g, h, a }) => `<li>${kickoffDay(g.kickoff)}, ${hhmm(g.kickoff)}: <b>${esc(g.homeShort)}</b> (${ordinal(h)}) vs <b>${esc(g.awayShort)}</b> (${ordinal(a)})</li>`).join('')}</ul><p>Times: Dar es Salaam.</p>` : '');
 }

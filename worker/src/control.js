@@ -1,5 +1,5 @@
 // Owner commands (/pause, /resume, /status) and the one-time first match report.
-import { LEAGUES, SENDERS } from './core.js';
+import { ALL_COMPS, compLabel, compName, fixedBot, LEAGUE_BOTS, LEAGUES, SENDERS } from './competitions.js';
 import { LEAGUE_NAMES } from './format.js';
 import { PAUSED } from './store.js';
 import { isDry, tellOwner } from './telegram.js';
@@ -8,7 +8,7 @@ const HM = { hour: '2-digit', minute: '2-digit' }, DAY_HM = { weekday: 'short', 
 const eat = (sec, o = HM) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', ...o }).format(new Date(sec * 1000));
 const dayStart = (now) => Math.floor((now + 10800) / 86400) * 86400 - 10800; // midnight in Dar es Salaam
 const n = (x) => Number(x || 0).toLocaleString('en-US');
-const marks = LEAGUES.map(() => '?').join(','), senderMarks = SENDERS.map(() => '?').join(',');
+const marks = LEAGUES.map(() => '?').join(','), allMarks = ALL_COMPS.map(() => '?').join(','), senderMarks = SENDERS.map(() => '?').join(',');
 
 // The text of a skipped edit is kept, because it may still be needed when the pause ends.
 const skipQueue = (env) => env.DB.prepare(`UPDATE posted_events SET status='skipped' WHERE league IN (${senderMarks}) AND status='queued'`).bind(...SENDERS);
@@ -28,26 +28,41 @@ export const resume = (env, now = Math.floor(Date.now() / 1000)) => env.DB.batch
 const usageLine = (u) => `D1 today (UTC day, counted by the bot): ${n(u?.r)} of 5,000,000 reads, ${n(u?.w)} of 100,000 writes`;
 const errorLines = (rows) => (rows.length ? ['Errors:', ...rows.map((e) => `• ${eat(e.last_at)} ${e.league} ×${e.count}: ${e.text.slice(0, 150)}`)] : ['Errors: none']);
 
-const restText = (d) => d && (d === 'none' ? 'on a break' : `on a break until ${Number(d.slice(6))} ${new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-01T12:00Z`).toLocaleString('en-GB', { month: 'short' })}`);
+export const restText = (d) => d && (d === 'none' ? 'on a break' : `on a break until ${Number(d.slice(6))} ${new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-01T12:00Z`).toLocaleString('en-GB', { month: 'short' })}`);
 export async function status(env, usage, now) {
   const from = dayStart(now);
   const [paused, games, sent, errors, waiting, rests] = await env.DB.batch([
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
-    env.DB.prepare(`SELECT league, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${marks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...LEAGUES, now - 5 * 3600, now + 36 * 3600),
+    env.DB.prepare(`SELECT league, bot, COALESCE(home_short, home) AS home, COALESCE(away_short, away) AS away, home_score, away_score, status, kickoff_utc FROM matches WHERE league IN (${allMarks}) AND status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc`).bind(...ALL_COMPS, now - 5 * 3600, now + 36 * 3600),
     env.DB.prepare('SELECT action, count(*) AS c FROM sent_log WHERE time>=? GROUP BY action').bind(new Date(from * 1000).toISOString()),
     env.DB.prepare('SELECT league, text, count, last_at FROM errors WHERE last_at>=? ORDER BY last_at DESC LIMIT 5').bind(from),
     env.DB.prepare(`SELECT count(*) AS c FROM posted_events WHERE league IN (${senderMarks}) AND status='queued'`).bind(...SENDERS),
-    env.DB.prepare("SELECT key, value FROM settings WHERE key IN (" + marks + ") AND value<>''").bind(...LEAGUES.map((l) => `rest:${l}`)),
+    env.DB.prepare("SELECT key, value FROM settings WHERE key IN (" + allMarks + ") AND value<>''").bind(...ALL_COMPS.map((l) => `rest:${l}`)),
   ]);
   const on = games.results.filter((m) => m.status !== 'pre');
   const next = games.results.find((m) => m.status === 'pre' && m.kickoff_utc > now);
   const count = Object.fromEntries(sent.results.map((r) => [r.action, r.c]));
+  const extraComps = ALL_COMPS.filter((l) => !LEAGUES.includes(l));
+  const extraLines = extraComps.map((l) => {
+    const live = on.filter((m) => m.league === l);
+    const up = games.results.filter((m) => m.league === l && m.status === 'pre');
+    if (!live.length && !up.length) return null;
+    const label = compLabel(l) || compName(l);
+    return `• ${label}: ${live.length ? `${live.length} live` : ''}${live.length && up.length ? ', ' : ''}${up.length ? `${up.length} upcoming` : ''}`;
+  }).filter(Boolean);
+  const botLoad = LEAGUE_BOTS.map((b) => {
+    const c = games.results.filter((m) => (m.bot || fixedBot(m.league)) === b).length;
+    return `${LEAGUE_NAMES[b]}: ${c}`;
+  });
+  const nextTag = next && !LEAGUES.includes(next.league) ? ` [${compLabel(next.league) || compName(next.league)}]` : '';
   return [
     isDry(env) ? '🧪 DRY RUN: nothing is sent to the group' : paused.results[0].p ? '⏸ PAUSED: nothing is sent to the group' : '✅ LIVE',
     ...(isDry(env) && paused.results[0].p ? ['⏸ Also paused'] : []),
     '', 'Live matches:',
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`).join('; ') || restText(rests.results.find((r) => r.key === `rest:${l}`)?.value) || 'none'}`),
-    next ? `Next kickoff: ${next.home} v ${next.away}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
+    ...(extraLines.length ? ['Cups / UEFA / Internationals:', ...extraLines] : [`Cups / UEFA / Internationals: none in next 36h (${extraComps.length} tracked)`]),
+    next ? `Next kickoff: ${next.home} v ${next.away}${nextTag}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
+    `Bot load (36h): ${botLoad.join(', ')}`,
     '', `Sent today: ${n((count.post || 0) + (count.reply || 0))} messages and ${n(count.edit)} edits. Waiting: ${waiting.results[0].c}`,
     '', ...(usage?.every ? [`Checking scores every ${usage.every} seconds${usage.every < 60 ? ' (a match is live)' : ''}`] : []), 'Last ESPN fetch:',
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${usage?.espn?.[l] ? eat(usage.espn[l], DAY_HM) : 'none yet'}`),
@@ -122,11 +137,13 @@ export async function resultsFeed(req, env) {
   if (!same(req.headers.get('x-results-token'), env.RESULTS_TOKEN)) return no(401, 'missing or wrong X-Results-Token');
   if (req.method !== 'GET') return no(405, 'only GET');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || Number.isNaN(Date.parse(since))) return no(400, 'since must be YYYY-MM-DD');
+  const all = q.get('all') === '1';
   const [date, id] = after ? after.split('|') : [since, ''];
-  const r = await env.DB.prepare(`SELECT * FROM results WHERE league IN (${marks}) AND date>=? AND (date>? OR event_id>?) ORDER BY date, event_id LIMIT ${PAGE + 1}`).bind(...LEAGUES, date, date, id || '').all();
+  const list = all ? ALL_COMPS : LEAGUES, ph = all ? allMarks : marks;
+  const r = await env.DB.prepare(`SELECT * FROM results WHERE league IN (${ph}) AND date>=? AND (date>? OR event_id>?) ORDER BY date, event_id LIMIT ${PAGE + 1}`).bind(...list, date, date, id || '').all();
   const rows = r.results.slice(0, PAGE), last = rows.at(-1);
   // stats and goals are stored as JSON already, so they are passed on as they are.
-  const one = ({ stats, goals, updated_at, ...x }) => `${JSON.stringify({ ...x, updated_at: new Date(updated_at * 1000).toISOString() }).slice(0, -1)},"stats":${stats || 'null'},"goals":${goals || '[]'}}`;
+  const one = ({ stats, goals, updated_at, ...x }) => `${JSON.stringify({ ...x, competition: compName(x.league), updated_at: new Date(updated_at * 1000).toISOString() }).slice(0, -1)},"stats":${stats || 'null'},"goals":${goals || '[]'}}`;
   const next = r.results.length > PAGE ? `${last.date}|${last.event_id}` : null;
   return new Response(`{"count":${rows.length},"next":${JSON.stringify(next)},"results":[${rows.map(one).join(',')}]}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 }

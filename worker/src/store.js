@@ -1,4 +1,5 @@
 // Saves matches and fills the sending queue. Rule: write only when something changed.
+import { fixedBot, topicGroup } from './competitions.js';
 import { LATE } from './format.js';
 import { isDry, tellOwner } from './telegram.js';
 
@@ -8,20 +9,26 @@ export const snapshot = (m) => JSON.stringify([m.status, m.kickoff_utc, m.home_s
 
 // Counts the D1 rows each run uses, because a Worker cannot read its own D1 usage.
 export function meter(env) {
-  const usage = { r: 0, w: 0, general: 0 }; // general: messages queued for the General bot
+  const usage = { r: 0, w: 0, general: 0, bots: [] }; // general: messages queued for the General bot; bots: sender queues to wake
   const add = (x) => { usage.r += x.meta?.rows_read || 0; usage.w += x.meta?.rows_written || 0; return x; };
   const wrap = (s) => ({ raw: s, bind: (...a) => wrap(s.bind(...a)), all: async () => add(await s.all()), run: async () => add(await s.run()), first: async () => add(await s.all()).results[0] ?? null });
   return { ...env, usage, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: async (l) => (await env.DB.batch(l.map((x) => x.raw))).map(add) } };
 }
 
 // Lower number = sent first.
-export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, var: 0, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5,
+export const PRIO = { goal: 0, goal_off: 0, red: 0, red_off: 0, var: 0, pen_kick: 1, pen_start: 1, goal_edit: 1, red_edit: 1, kickoff: 2, halftime: 2, fulltime: 2, et_start: 2, et_ht: 2, notice: 2, lineup: 3, halftime_edit: 4, fulltime_edit: 4, moments: 5,
   moments_edit: 4, big_edit: 1, board: 3, board_edit: 4, table: 4, table_edit: 4, pin: 4 };
-const MIRRORED = new Set(['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit']);
+const MIRRORED = new Set(['kickoff', 'goal', 'goal_edit', 'goal_off', 'red', 'red_edit', 'red_off', 'halftime', 'halftime_edit', 'fulltime', 'fulltime_edit', 'et_start', 'et_ht', 'pen_start']);
+export const isLiveTopic = (t) => t === 'live' || String(t || '').endsWith(':live');
+export const mapTopic = (comp, bot, topic) => {
+  if (!topic || topic === 'general' || topic.includes(':')) return topic;
+  const grp = topicGroup(comp);
+  return grp === bot ? topic : `${grp}:${topic}`;
+};
 // Big events go to both topics. Each copy has its own key and message ID, so edits and replies reach both.
 // solo: this copy only (the engine sends the Live copy of a goal or red card itself). mark: the Live copy carries the "late" sign.
 export const withMirrors = (ops) => ops.flatMap((o) => (MIRRORED.has(o.kind) && !o.solo
-  ? [o, { ...o, text: (o.mark && o.action === 'edit' ? LATE : '') + o.text, topic: 'live', key: `${o.key}@live`, target: o.target && `${o.target}@live` }] : [o]));
+  ? [o, { ...o, text: (o.mark && o.action === 'edit' ? LATE : '') + o.text, topic: o.topic === 'main' ? 'live' : o.topic.replace(/:main$/, ':live'), key: `${o.key}@live`, target: o.target && `${o.target}@live` }] : [o]));
 
 export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND value='1')";
 
@@ -40,13 +47,14 @@ export async function enqueue(env, league, ops, now, extra = []) {
 
 // Claims every event key and saves the match in one transaction. Returns how many messages are now waiting.
 export async function commit(env, m, before, baseOps, now) {
-  const ops = withMirrors(baseOps), dry = isDry(env);
+  const bot = m.bot || fixedBot(m.league) || m.league;
+  const ops = withMirrors(baseOps).map((o) => (o.league ? o : { ...o, topic: mapTopic(m.league, bot, o.topic) })), dry = isDry(env);
   // Key moments waiting when a half ends move up to the same priority, so they go out just before HT or FT.
-  const ends = ops.some((o) => o.kind === 'halftime' || o.kind === 'fulltime');
+  const ends = ops.some((o) => o.kind === 'halftime' || o.kind === 'fulltime' || o.kind === 'et_ht');
   // The same before a goal, red card or VAR decision in the Live topic: they get its priority and go first.
-  const urgent = ops.some((o) => o.topic === 'live' && o.action === 'post' && (o.prio ?? PRIO[o.kind]) === 0), up = urgent ? 0 : PRIO.halftime;
+  const urgent = ops.some((o) => isLiveTopic(o.topic) && o.action === 'post' && (o.prio ?? PRIO[o.kind]) === 0), up = urgent ? 0 : PRIO.halftime;
   const prio = (o) => (ends && o.kind === 'moments' ? o.prio ?? PRIO.halftime : o.prio);
-  const stmts = ops.map((o) => queueOne(env, o.league || m.league, m.event_id, o, now, prio(o)));
+  const stmts = ops.map((o) => queueOne(env, o.league || bot, m.event_id, o, now, prio(o)));
   for (const x of m.notes || []) stmts.push(noteRow(env, m.league, { event_id: m.event_id, ...x }));
   m.notes = [];
   if (snapshot(m) !== before) {
@@ -57,10 +65,14 @@ export async function commit(env, m, before, baseOps, now) {
   if (!stmts.length) return 0;
   const res = await env.DB.batch(stmts);
   const won = ops.filter((_, i) => res[i].results.length);
-  if (dry && won.length) await logDry(env, m.league, won, now);
+  if (dry && won.length) await logDry(env, bot, won, now);
   if (dry) return 0;
   const general = won.filter((o) => o.league).length;
-  if (env.usage) env.usage.general += general;
+  if (env.usage) {
+    env.usage.general += general;
+    env.usage.bots ??= [];
+    for (const o of won) { const b = o.league || bot; if (!env.usage.bots.includes(b)) env.usage.bots.push(b); }
+  }
   return won.length - general;
 }
 
@@ -73,8 +85,14 @@ export async function logFails(env, league, eventId, fails, now) {
 }
 
 export async function threads(env, league) {
-  const t = await env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)').bind(`topic:${league}:main`, `topic:${league}:live`).all();
-  return Object.fromEntries(t.results.map((r) => [r.key.split(':')[2], Number(r.value)]));
+  const t = await env.DB.prepare("SELECT key, value FROM settings WHERE key LIKE 'topic:%'").all();
+  const out = {};
+  for (const r of t.results) {
+    const rest = r.key.slice(6), [grp, kind] = rest.split(':'), id = Number(r.value);
+    if (grp === league && kind) out[kind] = id;
+    if (rest) out[rest] = id;
+  }
+  return out;
 }
 async function logDry(env, league, ops, now) {
   const thread = await threads(env, league), time = new Date(now * 1000).toISOString();

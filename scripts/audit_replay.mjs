@@ -85,9 +85,9 @@ let sendClock = 0;
 const telegram = fakeTelegram(() => sendClock), standings = Object.fromEntries(core.LEAGUES.map((l) => [l, JSON.stringify(read(`espn/standings_${l}.json`))]));
 globalThis.fetch = async (url, init) => {
   count();
-  const league = url.match(/soccer\/(\w+\.\d)/)?.[1];
-  if (url.includes('/standings')) return new Response(standings[league]);
-  if (url.includes('/scoreboard')) { calls.board++; return new Response(JSON.stringify(url.endsWith('20261212') ? { leagues: boards[league].leagues, events: boards[league].events.map((e) => boardOf(sims.get(e.id))) } : { events: [] })); }
+  const league = url.match(/soccer\/([^/]+)/)?.[1];
+  if (url.includes('/standings')) return new Response(standings[league] || '{"standings":{"entries":[]}}');
+  if (url.includes('/scoreboard')) { calls.board++; return new Response(JSON.stringify(boards[league] && url.endsWith('20261212') ? { leagues: boards[league].leagues, events: boards[league].events.map((e) => boardOf(sims.get(e.id))) } : { events: [] })); }
   if (url.includes('/summary')) { calls.summary++; return new Response(JSON.stringify(summaryOf(sims.get(url.split('event=')[1])))); }
   if (url.startsWith('https://api.telegram.org/')) return new Response(JSON.stringify(telegram.handle(url, JSON.parse(init.body))));
   throw new Error('blocked: ' + url);

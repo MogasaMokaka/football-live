@@ -6,6 +6,7 @@ import { pause, resultsFeed, resume, status } from '../src/control.js';
 import { LEAGUES, runBoard, runLeague, runTable } from '../src/core.js';
 import { applySummary } from '../src/engine.js';
 import { espnDay } from '../src/espn.js';
+import { dispatchDaily, healthReport } from '../src/ops.js';
 import { commit } from '../src/store.js';
 import { isBig, rankOf } from '../src/table.js';
 import { watch } from '../src/watch.js';
@@ -159,8 +160,16 @@ await test('break: one look every 6 hours, no alert, shown in /status, ends in t
   assert.equal((await run()).state, 'fixtures'); const r = await run();
   assert.equal(r.state, 'idle'); assert.equal(calls, 1); assert.equal(r.rest, espnDay(now + 9 * 86400)); assert.equal(r.wake, now + 6 * 3600);
   assert.match(await status(q.env, null, now), /Premier League: on a break until 21 Dec/);
+  await healthReport(q.env, null, now); assert.match(q.telegram.calls.at(-1).text, /Premier League: 0 new, 0 edits \(on a break until 21 Dec\)/);
   calendar = [day(-3), day(2)]; now += 6 * 3600; await run(); await run(); assert.equal(calls, 3); assert.equal((await run()).rest, '');
   assert.match(await status(q.env, null, now), /Premier League: none/);
+  // ESPN failure while resting still returns rest so no false alert fires even with empty watch memory.
+  const qFail = setup({ espn: () => { throw new Error('ESPN HTTP 503'); } });
+  qFail.exec("INSERT INTO settings VALUES ('rest:fra.1', '20270102')");
+  const rf = await runLeague(qFail.env, 'fra.1', Math.floor(now), {});
+  assert.equal(rf.state, 'error'); assert.equal(rf.rest, '20270102');
+  const wf = {}; assert.equal(watch(wf, { 'fra.1': rf }, now, []).length, 0);
+  assert.equal(watch(wf, { 'fra.1': rf }, now + 7200, []).length, 0);
 });
 
 await test('results feed: token needed, valid JSON, pages', async () => {
@@ -212,7 +221,6 @@ await test('clock extras: GitHub started once per quarter, retried, owner told; 
   await run(24 * 60 - 75); assert.equal(starts, 6 + 91); assert.equal(health.length, 2); assert.equal(health[0][0], 4.5); assert.ok(health[0][1]);
   Date.now = real; console.error = quiet.error;
 });
-const { dispatchDaily, healthReport } = await import('../src/ops.js');
 await test('GitHub start: right call, errors explained, token never shown', async () => {
   let seen; const gh = (status, body) => { globalThis.fetch = async (u, i) => { seen = [u, i]; return new Response(body, { status }); }; return dispatchDaily({ GH_DISPATCH_TOKEN: 'secret' }); };
   assert.deepEqual(await gh(200, ''), { ok: true }); assert.match(seen[0], /daily\.yml\/dispatches$/); assert.equal(seen[1].body, '{"ref":"main"}');

@@ -13,15 +13,22 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 
 ### Telegram
 - Supergroup with Topics on. 6 bots, all admins: General, Premier League, La Liga, Serie A, Bundesliga, Ligue 1. Only bots post; members are read-only.
-- Topics (created in a later phase by the General bot):
-  - Per league, a main topic: kickoff, goals, red cards, HT, FT, lineups, tables.
-  - Per league, a "🎙 <League> Live" topic: key moments every 2-3 min, up to 5 min when busy.
-  - General: daily overview, big moments, live board edited every 5 min, day results, weekend round-up, rare notices.
+- Topics (created by the General bot, IDs in `config/topics.json` and D1 `settings`):
+  - Per top-5 league, a main topic: kickoff, goals, red cards, VAR, ET, penalties, HT, FT, lineups, tables — plus that country's domestic cups & super cups (labelled, e.g. `🏆 FA Cup`).
+  - Per top-5 league, a "🎙 <League> Live" topic: key moments every 2-3 min, up to 5 min when busy, plus live penalty shootout kicks.
+  - UEFA: `🏆 Champions League` (1591) + `🎙 Champions League Live` (1592); `🇪🇺 Europa & Conference` (1593) + `🎙 Europa & Conference Live` (1594) (Europa vs Conference labelled).
+  - Internationals: `🌍 Internationals` (1595) + `🎙 Internationals Live` (1596) (only active competitions with fixtures in the next 12 months; friendlies filtered to senior national A teams).
+  - General: daily overview, big moments, live board edited every 5 min (and after goals), day results, Monday round-up, rare notices.
 - Bot error alerts go privately to the owner, not the group.
 
 ### Data
 - ESPN public JSON: `site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard` and `/summary?event=ID`.
-- Leagues: eng.1, esp.1, ita.1, ger.1, fra.1.
+- Competitions (23 total, defined in `worker/src/competitions.js`):
+  - Top 5 leagues: `eng.1`, `esp.1`, `ita.1`, `ger.1`, `fra.1`.
+  - Domestic cups (in each country's league topics, handled by that country's league bot): `eng.fa`, `eng.league_cup`, `esp.copa_del_rey`, `esp.super_cup`, `ita.coppa_italia`, `ita.super_cup`, `ger.dfb_pokal`, `fra.coupe_de_france`, `fra.super_cup` (Trophée des Champions).
+  - UEFA (shared bots): `uefa.champions`, `uefa.europa`, `uefa.europa.conf`. Stable pinned table owners: UCL → `eng.1`, UEL → `esp.1`, UECL → `ita.1`.
+  - Internationals (shared bots): `uefa.nations`, `uefa.euroq`, `concacaf.nations.league`, `caf.nations_qual`, `afc.asian.cup`, `fifa.friendly` (senior A teams only).
+- **Bot assignment rule**: NO NEW BOTS (always the existing 6). Domestic cups use their country's league bot. Shared competitions (UEFA & internationals) assign each newly seen match to the least-busy league bot in the ±90 min (3-hour) window around kickoff, avoiding bots whose own league is playing then. Stored in `matches.bot` (migration `0007_competitions.sql`) and **never changed**. `posted_events.league` and `sent_log.league` always store the **bot queue**; cross-topic routing uses `<topicGroup>:<main|live>` in `telegram_chat_thread`.
 - Backups: football-data.org free (delayed results/tables), TheSportsDB free (badges, optional).
 
 ### Live engine
@@ -69,7 +76,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Never trust the "OK" of a bulk delete (`deleteMessages`): it silently skips messages the bot cannot see. Delete one by one and verify each message with its own bot. `scripts/replay_cleanup.js` does this.
 
 ## How the Worker is built (details in REPORT_PHASE2.md)
-- `worker/src`: index.js (clock and self-calls), core.js (one league minute, one summary), engine.js (match logic, no I/O), format.js (all message texts), espn.js, store.js (D1, fills the queue), sender.js (sends the queue: limits, priority, merging), control.js (webhook, owner commands, first match report), telegram.js (group messages blocked unless DRY_RUN is exactly "false").
+- `worker/src`: competitions.js (23-competition config, bot/topic rules), index.js (clock capped at 12 comps/tick and self-calls), core.js (one competition check, one summary, shared bot assignment), engine.js (match logic incl. ET/penalties/aggregate/upsets, no I/O), format.js (all message texts), espn.js (supports `day` and `list` calendars + `shootout`), store.js (D1, fills the per-bot queue with cross-topic routing), sender.js (sends the queue per bot: limits, priority, merging), control.js (webhook, owner commands, first match report, `/results`), ops.js (GitHub dispatch, health report with break mode & daily `newcode:*` digest), table.js (league + 36-team UEFA tables), telegram.js (group messages blocked unless DRY_RUN is exactly "false").
 - League and summary runs are separate self-calls through the `SELF` service binding; each gets its own 10 ms CPU (tested).
 - Deploy with `npm run deploy` in `worker/`. It runs all tests first. Never deploy past a failed test.
 - Every post and edit claims a UNIQUE `event_key` in posted_events before it is sent. Never bypass this.
@@ -102,7 +109,9 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - The bot finds its own messages by forwarding to the owner's chat, which fails with 403 for league bots. If the owner ever starts a league bot, such a check would briefly deliver a copy there (it is deleted at once).
 
 ## Known issues
-- None open.
+- Early-round/lower-division domestic cup matches (e.g. Coupe de France early rounds) may have sparse ESPN summaries (`keyEvents: 0, commentary: 0, rosters: 0`); scoreboard score/goals still work.
+- All 28 AFC Asian Cup 2027 January fixtures currently carry `STATUS_POSTPONED` in ESPN.
+- Untested in a live match yet: extra time, penalty shootouts, two-legged aggregate, cup upsets, UEFA 36-team pinned tables auto-updating on live FTs, and 18-match simultaneous UCL night (all dry-run tested on archived ESPN data).
 
 ## General topic, tables, alerts and daily posts (details in REPORT_PHASE4_6.md)
 - Daily posts run on GitHub Actions (`.github/workflows/daily.yml`, `actions/`), every 15 minutes: whatever is due and not in `daily_posts` is posted. Never send without claiming the key there first. They share format.js, espn.js, table.js and telegram.js with the Worker, so changes there affect both.
@@ -114,7 +123,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - While paused, skipped edits keep their text: `/resume` sends those whose message is already in the group. New posts from the pause stay skipped.
 - `worker/src/ops.js`: the Clock starts the daily-posts workflow every 15 minutes through the GitHub API (needs the Worker secret `GH_DISPATCH_TOKEN`; without it nothing is started and GitHub's own cron is the only timer), and sends the owner a private health report at 07:30. Both run in the Clock's `extras()`, outside the match minute.
 - The guide text is in `scripts/setup_topics.js`; `node scripts/setup_topics.js guide --live` edits the pinned message.
-- `GET /results` is a read-only feed for the owner's prediction project (header `X-Results-Token`). Do not change its field names without asking.
+- `GET /results` is a read-only feed for the owner's prediction project (header `X-Results-Token`). Default returns only the 5 top leagues (backward compatible). Each row also includes `"competition"` (human-readable name). Pass `?all=1` to include cups, UEFA, and internationals. Do not change existing field names without asking.
 
 ## Progress
 - Phase 1 (setup + read-only checks): DONE 2026-12-12.
@@ -125,4 +134,5 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Audit of the first matchday: DONE 2026-12-13. REPORT_AUDIT_2026-12-12.md.
 - Fix round after the audit (Live order, 30 s checks, faster moments, late corrections, records): DONE and live 2026-12-13, 06:23. REPORT_FIX_2026-12-13.md.
 - Sending recovery (retry, message-number check, one alert per outage): DONE and live 2026-12-14.
+- Multi-competition upgrade (Phases 0–7: break mode + 2× Boxing Day test, 23-competition framework & shared bot assignment, domestic cups with ET/penalties/aggregate/replays/upsets, UEFA with 36-team tables, internationals, General/status/health/feed, 6 new topics): DONE and live 2026-12-18 (see `REPORT_UPGRADE.md`).
 - NEXT: audit 13 December: confirm the 30 s checks in a real match (`posted_at` and `espn_log.at` on half minutes) and that `daily_posts.text` is filled; neither was seen live yet. Check CPU and `espn_log` after a busy matchday; then decide about 20 s checks and about taking goals from the summary.

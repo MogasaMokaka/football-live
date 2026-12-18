@@ -1,4 +1,5 @@
 // Pure match logic: no network, no database. Takes a match and fresh ESPN data, changes the match, returns message operations.
+import { isCup } from './competitions.js';
 import * as F from './format.js';
 import { isBig } from './table.js';
 
@@ -86,7 +87,7 @@ function ruleOut(m, S, g, why, now) {
 
 // Big moments go to the General topic, at most one per match and type. Each is drawn again whenever the goal or card
 // behind it changes, so a new scorer name or a VAR decision becomes an edit.
-const IMPORTANCE = { late: 0, hat: 0, comeback: 0, equaliser: 1, red: 2 }; // lower goes first and may use more of the hourly limit
+const IMPORTANCE = { late: 0, hat: 0, comeback: 0, upset: 0, shootout: 0, equaliser: 1, red: 2 }; // lower goes first and may use more of the hourly limit
 function bigMoments(m, S) {
   const ops = [], kept = (S.big ??= {});
   const key = (type) => `${m.event_id}:big:${type}`, o = (prio) => ({ league: 'general', topic: 'general', prio, at: 2e6 });
@@ -116,6 +117,15 @@ function bigMoments(m, S) {
       for (const g of S.goals.filter((x) => !x.off).sort(byMinute)) { now[g.t]++; if (now[other[t]] - now[t] >= 2) down = [now.home, now.away]; }
       if (down && diff >= 0) add('comeback', { t, down });
     }
+    if (S.pen && (S.pen[0] || S.pen[1])) {
+      add('shootout', { t: S.pen[0] >= S.pen[1] ? 'home' : 'away' });
+    }
+    if (isCup(m.league) && Array.isArray(S.top)) {
+      const hw = S.pen ? S.pen[0] > S.pen[1] : m.home_score > m.away_score;
+      const aw = S.pen ? S.pen[1] > S.pen[0] : m.away_score > m.home_score;
+      if (hw && !S.top[0] && S.top[1]) add('upset', { t: 'home' });
+      else if (aw && !S.top[1] && S.top[0]) add('upset', { t: 'away' });
+    }
   }
   for (const [type, b] of Object.entries(kept)) {
     const text = F.big(m, S, type.replace('2', ''), source(b)), h = hash(text);
@@ -137,13 +147,33 @@ export function applyBoard(m, ev, now) {
     m.status = 'off';
     return [op('notice', 'post', `${m.event_id}:off`, F.notice(m, what))];
   }
-  const phase = ev.state === 'post' ? 'ft' : ev.state === 'in' ? (/HALFTIME/.test(ev.name) ? 'ht' : 'live') : 'pre';
+  if (ev.leg) S.leg = ev.leg;
+  if (ev.agg) S.agg = ev.agg;
+  if (ev.round) S.round = ev.round;
+  if (ev.pen) S.pen = ev.pen;
+  const isEtHt = /HALFTIME.*(ET|EXTRA)|EXTRA.*HALFTIME/i.test(ev.name) || (/HALFTIME/i.test(ev.name) && (ev.period || 0) >= 3);
+  const isEt = !isEtHt && (/EXTRA_TIME|OVERTIME|END_OF_REGULATION/i.test(ev.name) || (ev.period || 0) >= 3);
+  const isPen = /SHOOTOUT/i.test(ev.name) || ev.period === 5;
+  const phase = ev.state === 'post' ? 'ft' : ev.state === 'in' ? (/HALFTIME/.test(ev.name) && !isEtHt ? 'ht' : 'live') : 'pre';
   if (phase === 'pre') { if (m.status === 'pre') m.kickoff_utc = ev.kickoff; return ops; }
   const first = m.status === 'pre';
   const late = ev.clock > 600;
 
   if (first && !late && phase === 'live') {
     ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m), { at: -1 }));
+  }
+  if ((isEt || isEtHt) && !S.et) { S.et = 1; }
+  if (isEt && !S.etStart && !/END_OF_REGULATION/i.test(ev.name) && (ev.period === 3 || /FIRST_HALF_EXTRA|EXTRA_TIME/i.test(ev.name))) {
+    S.etStart = 1;
+    ops.push(op('et_start', 'post', `${m.event_id}:et`, F.etStart(m), { at: 9090 }));
+  }
+  if (isEtHt && !S.etHt) {
+    S.etHt = 1;
+    ops.push(op('et_ht', 'post', `${m.event_id}:etht`, F.etHalfTime(m), { at: 10590 }));
+  }
+  if (isPen) {
+    if (!S.penStart) { S.penStart = 1; ops.push(op('pen_start', 'post', `${m.event_id}:penstart`, F.penStart(m), { at: 12090 })); }
+    S.hot = now + HOT; S.due = now;
   }
   if (first) S.due = now + 85;
   ops.push(...releaseLive(m, now, HELD));
@@ -240,6 +270,8 @@ export function applyBoard(m, ev, now) {
     if (m.status !== 'ft') S.ht = [ev.homeScore, ev.awayScore];
   }
   if (phase === 'ft' && !S.ftAt) {
+    if (/FINAL_AET/i.test(ev.name)) { S.aet = 1; S.et = 1; }
+    if (/FINAL_PEN/i.test(ev.name)) { S.et = 1; if (ev.pen) S.pen = ev.pen; }
     S.ftAt = now; S.due = now; S.hot = now + HOT;
     if (now - m.kickoff_utc < 4 * 3600) S.ftWait = now;
   }
@@ -397,7 +429,7 @@ export function applySummary(m, s, now) {
     if (missing) S.ug ??= now; else delete S.ug;
     const wait = missing && !closing && now - S.ug < 90 ? missing : null;
     for (const [i, p] of s.plays.entries()) {
-      if (!(isMissedPenalty(p) || MOMENTS[p.type]) || seen.has(p.id)) continue;
+      if (!(isMissedPenalty(p) || MOMENTS[p.type]) || seen.has(p.id) || p.p >= 5) continue;
       // A play that is not worth a line is looked at again every time, because ESPN often rewrites it later.
       if ((m.status === 'live' && S.ht && F.order(p) <= F.HALF) || latest - p.v > QUIET_AFTER) continue;
       if (isUpgrade(p)) {
@@ -438,6 +470,27 @@ export function applySummary(m, s, now) {
   }
   send();
   ops.unshift(...live);
+
+  // --- penalty shootout kicks (one message per kick in Live only, with running score)
+  if (s.pen) S.pen = s.pen;
+  if (/FINAL_AET/i.test(s.statusName || '')) { S.aet = 1; S.et = 1; }
+  if (s.shootout?.length) {
+    S.kicks ??= [];
+    if (!S.penStart && m.status !== 'ft') {
+      S.penStart = 1;
+      ops.push(op('pen_start', 'post', `${m.event_id}:penstart`, F.penStart(m), { at: 12090 }));
+    }
+    let ph = 0, pa = 0;
+    for (const [idx, k] of s.shootout.entries()) {
+      if (k.ok) { if (k.t === 'home') ph++; else pa++; }
+      if (S.kicks.includes(k.id)) continue;
+      S.kicks.push(k.id);
+      if (m.status !== 'ft' || S.ftWait) {
+        ops.push(op('pen_kick', 'post', `${m.event_id}:pen:${k.id}`, F.penKick(m, k, [ph, pa]), { topic: 'live', solo: 1, at: 12100 + idx }));
+      }
+    }
+    S.pen = [ph, pa];
+  }
 
   // --- half-time and full-time stats
   const st = F.compactStats(s.stats);

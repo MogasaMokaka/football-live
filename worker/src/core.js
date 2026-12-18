@@ -1,33 +1,57 @@
 // One league's minute, and one match's summary. Each is called as its own Worker run.
-import { espnDay, fetchBoard, fetchFixtures, fetchSummary, fetchTable } from './espn.js';
+import { ALL_COMPS, compOf, fixedBot, isShared, LEAGUE_BOTS, LEAGUES, SENDERS, tableBotOf } from './competitions.js';
+import { espnDay, fetchBoard, fetchFixtures, fetchSummary, fetchTable, isNationalATeam } from './espn.js';
 import { applyBoard, applyLate, applySummary, makeResult, pickSummaries, releaseLive, reserve } from './engine.js';
 import { knownCode } from './codes.js';
 import { LEAGUE_NAMES, board, hhmm, kickoffDay } from './format.js';
 import { isDry, tellOwner } from './telegram.js';
-import { alert, commit, enqueue, load, logFails, meter, PAUSED, snapshot } from './store.js';
+import { alert, commit, enqueue, load, logFails, mapTopic, meter, PAUSED, snapshot } from './store.js';
 import { parseTable, pinnedTable, rankOf } from './table.js';
 
-export const LEAGUES = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'];
-export const SENDERS = [...LEAGUES, 'general']; // every bot that posts in the group has its own queue
+export { LEAGUES, SENDERS };
 const FIXTURE_AGE = 6 * 3600;
 const BREAK_DAYS = 3; // no matches for this many days ahead means the league is on a break
+
+// Picks the least-busy league bot in the 3-hour window around kickoff, avoiding bots whose own league is playing.
+function pickBotFromRows(rows, kickoffUtc, localCounts = new Map()) {
+  const load = Object.fromEntries(LEAGUE_BOTS.map((b) => [b, localCounts.get(b) || 0]));
+  const ownBusy = {};
+  for (const r of rows) {
+    if (r.kickoff_utc < kickoffUtc - 5400 || r.kickoff_utc > kickoffUtc + 5400) continue;
+    const b = r.bot || fixedBot(r.league);
+    if (b && load[b] !== undefined) load[b]++;
+    const fb = fixedBot(r.league);
+    if (fb) ownBusy[fb] = true;
+  }
+  return LEAGUE_BOTS.slice().sort((a, b) => ((ownBusy[a] ? 1000 : 0) + load[a]) - ((ownBusy[b] ? 1000 : 0) + load[b]))[0];
+}
+export async function assignBot(env, kickoffUtc, localCounts = new Map()) {
+  const r = await env.DB.prepare("SELECT league, bot, kickoff_utc FROM matches WHERE status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ?").bind(kickoffUtc - 5400, kickoffUtc + 5400).all();
+  return pickBotFromRows(r.results, kickoffUtc, localCounts);
+}
 
 // ESPN problems are only reported back (out.fail). The clock tells the owner when they last during a live match.
 // calls: { summary(id), kick(league), report(matchId) }, each a separate run.
 export async function runLeague(rawEnv, league, now, calls) {
-  const env = meter(rawEnv);
+  const env = meter(rawEnv), comp = compOf(league), myBot = fixedBot(league) || league, shared = isShared(league);
   const out = { state: 'idle', live: 0, espn: null, usage: env.usage };
   try {
     const [active, waiting] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM matches WHERE league=? AND status IN ('pre','live','ht','ft') AND kickoff_utc BETWEEN ? AND ?").bind(league, now - 5 * 3600, now + 75 * 60),
-      env.DB.prepare("SELECT 1 FROM posted_events WHERE league=? AND status IN ('queued','sending','checking') LIMIT 1").bind(league),
+      shared
+        ? env.DB.prepare("SELECT DISTINCT league FROM posted_events WHERE league IN ('eng.1','esp.1','ita.1','ger.1','fra.1') AND status IN ('queued','sending','checking')")
+        : env.DB.prepare("SELECT league FROM posted_events WHERE league=? AND status IN ('queued','sending','checking') LIMIT 1").bind(myBot),
     ]);
     let problem = null;
-    // Wakes the league's sender. It works on its own, so this never waits for Telegram.
-    const kick = async (n) => {
-      const who = [...(n ? [league] : []), ...(env.usage.general ? ['general'] : [])];
-      env.usage.general = 0;
-      for (const w of who) try { await calls.kick(w); } catch (e) { problem ??= new Error(`sending: ${e.message}`); }
+    const waitingBots = waiting.results.map((r) => r.league || myBot);
+    // Wakes the relevant sender(s). They work on their own, so this never waits for Telegram.
+    const kick = async (n, extra = []) => {
+      const set = new Set([...extra, ...(env.usage.bots || [])]);
+      if (n && !shared) set.add(myBot);
+      if (n && shared) for (const b of waitingBots) set.add(b);
+      if (env.usage.general) set.add('general');
+      env.usage.general = 0; env.usage.bots = [];
+      for (const w of set) try { await calls.kick(w); } catch (e) { problem ??= new Error(`sending: ${e.message}`); }
     };
     let queued = waiting.results.length;
 
@@ -47,15 +71,38 @@ export async function runLeague(rawEnv, league, now, calls) {
     // Before kickoff only the line-ups matter, so the board starts 5 minutes before the first match.
     const playing = matches.filter((m) => m.status !== 'pre' || m.kickoff_utc - now <= 300);
     if (playing.some((m) => !m.state.rk)) {
-      // Table positions before kick-off decide what counts as a big game.
-      const t = await env.DB.prepare('SELECT rows FROM tables WHERE league=?').bind(league).first();
+      // Table positions before kick-off decide what counts as a big game (and top-flight status for cup upsets).
+      const tableKey = comp?.country || league;
+      const t = await env.DB.prepare('SELECT rows FROM tables WHERE league=?').bind(tableKey).first();
       const rows = t && JSON.parse(t.rows);
       for (const m of playing) {
-        m.state.rk ??= [rankOf(rows, m.home_id), rankOf(rows, m.away_id)];
-        for (const t of ['home', 'away']) {
-          const row = !knownCode(league, m[`${t}_id`]) && rows?.find((r) => r.id === m[`${t}_id`]);
-          if (row) (m.state.codes ??= {})[t] = row.code;
+        if (comp?.type === 'cup') {
+          m.state.rk ??= [0, 0];
+          m.state.top ??= rows?.length ? [rows.some((r) => r.id === m.home_id), rows.some((r) => r.id === m.away_id)] : null;
+        } else {
+          m.state.rk ??= [rankOf(rows, m.home_id), rankOf(rows, m.away_id)];
         }
+        for (const side of ['home', 'away']) {
+          const row = !knownCode(tableKey, m[`${side}_id`]) && rows?.find((r) => r.id === m[`${side}_id`]);
+          if (row) (m.state.codes ??= {})[side] = row.code;
+        }
+      }
+      if (!isDry(env) && comp?.type === 'cup') {
+        const unk = [];
+        for (const m of playing) for (const side of ['home', 'away']) {
+          const id = m[`${side}_id`];
+          if (id && !knownCode(tableKey, id) && !LEAGUES.some((l) => knownCode(l, id))) {
+            unk.push([`newcode:${id}`, JSON.stringify({ name: m[`${side}_short`] || m[side], code: m[`${side}_code`] || '', league })]);
+          }
+        }
+        if (unk.length) await env.DB.batch(unk.map(([k, v]) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING').bind(k, v)));
+      }
+    }
+    // Ensure every active match has an assigned bot (in case it was inserted without one). Never changes an existing bot.
+    for (const m of matches) {
+      if (!m.bot) {
+        m.bot = shared ? await assignBot(env, m.kickoff_utc) : myBot;
+        await env.DB.prepare('UPDATE matches SET bot=? WHERE event_id=? AND bot IS NULL').bind(m.bot, m.event_id).run();
       }
     }
     if (playing.length) {
@@ -85,16 +132,17 @@ export async function runLeague(rawEnv, league, now, calls) {
       if (result) await saveResult(env, m, result, now);
     }
     await kick(queued);
-    let more = 0;
+    let more = 0; const moreBots = [];
     await Promise.all(picks.filter((m) => m.status !== 'done').map(async (m) => {
       try {
         const r = await calls.summary(m.event_id);
         out.espn = now; env.usage.r += r.r; env.usage.w += r.w; env.usage.general += r.general; more += r.queued;
+        if (r.bots) moreBots.push(...r.bots);
         if (r.fail) out.noDetails = r.fail;
         if (r.scored) out.scored = true;
       } catch (e) { problem ??= new Error(`summary ${m.event_id}: ${e.message}`); if (isCpu(e)) out.cpu = (out.cpu || 0) + 1; }
     }));
-    await kick(more);
+    await kick(more, moreBots);
     const over = matches.filter((m) => m.status === 'off' || (m.state.ftAt && now - m.state.ftAt >= 600));
     if (over.length) {
       const report = await env.DB.prepare("SELECT value FROM settings WHERE key='report:first'").first();
@@ -104,7 +152,7 @@ export async function runLeague(rawEnv, league, now, calls) {
     if (problem) { out.state = 'error'; if (isEspn(problem)) out.fail = problem.message; else await alert(env, league, problem.message, now); }
   } catch (e) {
     out.state = 'error';
-    if (isEspn(e)) { out.fail = e.message; out.wake = now + 300; } // only the fixture list gets here: try again in 5 minutes
+    if (isEspn(e)) { out.fail = e.message; out.wake = now + 300; if (e.rest !== undefined) out.rest = e.rest; } // only the fixture list gets here: try again in 5 minutes
     else await alert(env, league, e.message, now);
   }
   return out;
@@ -153,7 +201,7 @@ export async function runLate(rawEnv, eventId, now) {
     const { ops, result } = applyLate(m, await fetchSummary(m.league, eventId, false, fails), now);
     const queued = await commit(env, m, before, ops, now);
     if (result) await saveResult(env, m, result, now);
-    return { usage: env.usage, league: m.league, queued, general: env.usage.general };
+    return { usage: env.usage, league: m.league, bot: m.bot || fixedBot(m.league) || m.league, queued, general: env.usage.general };
   } finally { await logFails(env, m.league, eventId, fails, now); }
 }
 
@@ -179,17 +227,40 @@ async function refreshFixtures(env, league, now) {
   const age = [0, 1].map((d) => Number(of(keys[d]) || 0)), resting = of(keys[2]) || '';
   const day = [0, 1].find((d) => now - age[d] >= FIXTURE_AGE);
   if (day === undefined) return { state: 'idle', rest: resting, wake: Math.min(age[0] + FIXTURE_AGE, age[1] + FIXTURE_AGE, (next.results[0]?.t ?? Infinity) - 75 * 60) };
-  const { list, next: nextDay } = await fetchFixtures(league, espnDay(now + day * 86400));
+  let fetched;
+  try { fetched = await fetchFixtures(league, espnDay(now + day * 86400)); } catch (e) { e.rest = resting; throw e; }
+  const comp = compOf(league), myBot = fixedBot(league) || league, shared = isShared(league);
+  const rawList = fetched.list;
+  const list = comp?.friendly ? rawList.filter((e) => isNationalATeam(e.home) && isNationalATeam(e.away)) : rawList;
+  const nextDay = fetched.next;
   // On a break one look every 6 hours is enough, so tomorrow's list counts as checked too.
   const away = nextDay !== undefined && !list.length && (nextDay === null || nextDay > espnDay(now + BREAK_DAYS * 86400));
   const rest = away ? nextDay || 'none' : '';
   const set = (k, v) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value').bind(k, v);
-  const stmts = list.filter((e) => e.state !== 'post' || /POSTPONED|CANCEL/.test(e.name)).map((e) => env.DB.prepare(
-    `INSERT INTO matches (event_id, league, home, away, home_code, away_code, home_id, away_id, home_short, away_short, venue, kickoff_utc, status, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT (event_id) DO UPDATE SET kickoff_utc=excluded.kickoff_utc, status=excluded.status, home_short=excluded.home_short, away_short=excluded.away_short, venue=excluded.venue, updated_at=excluded.updated_at
+  const toSave = list.filter((e) => e.state !== 'post' || /POSTPONED|CANCEL/.test(e.name));
+  // For shared competitions, assign a least-busy bot only to newly seen matches (never change an existing bot).
+  const botOf = new Map();
+  if (shared && toSave.length) {
+    const minK = Math.min(...toSave.map((e) => e.kickoff)) - 5400, maxK = Math.max(...toSave.map((e) => e.kickoff)) + 5400;
+    const [existing, win] = await env.DB.batch([
+      env.DB.prepare(`SELECT event_id, bot FROM matches WHERE event_id IN (${toSave.map(() => '?').join(',')})`).bind(...toSave.map((e) => e.id)),
+      env.DB.prepare("SELECT league, bot, kickoff_utc FROM matches WHERE status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ?").bind(minK, maxK),
+    ]);
+    const have = new Map(existing.results.map((r) => [r.event_id, r.bot]));
+    const local = new Map();
+    for (const e of toSave) {
+      if (have.get(e.id)) { botOf.set(e.id, have.get(e.id)); continue; }
+      const b = pickBotFromRows(win.results, e.kickoff, local);
+      botOf.set(e.id, b);
+      local.set(b, (local.get(b) || 0) + 1);
+    }
+  }
+  const stmts = toSave.map((e) => env.DB.prepare(
+    `INSERT INTO matches (event_id, league, home, away, home_code, away_code, home_id, away_id, home_short, away_short, venue, kickoff_utc, status, bot, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT (event_id) DO UPDATE SET kickoff_utc=excluded.kickoff_utc, status=excluded.status, home_short=excluded.home_short, away_short=excluded.away_short, venue=excluded.venue, bot=COALESCE(matches.bot, excluded.bot), updated_at=excluded.updated_at
      WHERE matches.status IN ('pre','off') AND (matches.kickoff_utc IS NOT excluded.kickoff_utc OR matches.status IS NOT excluded.status
-       OR matches.home_short IS NOT excluded.home_short OR matches.away_short IS NOT excluded.away_short OR matches.venue IS NOT excluded.venue)`,
-  ).bind(e.id, league, e.home, e.away, e.homeCode, e.awayCode, e.homeId, e.awayId, e.homeShort, e.awayShort, e.venue, e.kickoff, e.state === 'post' ? 'off' : 'pre', now));
+       OR matches.home_short IS NOT excluded.home_short OR matches.away_short IS NOT excluded.away_short OR matches.venue IS NOT excluded.venue OR matches.bot IS NULL)`,
+  ).bind(e.id, league, e.home, e.away, e.homeCode, e.awayCode, e.homeId, e.awayId, e.homeShort, e.awayShort, e.venue, e.kickoff, e.state === 'post' ? 'off' : 'pre', shared ? botOf.get(e.id) : myBot, now));
   stmts.push(set(keys[day], String(now)));
   if (day === 0) { if (away) stmts.push(set(keys[1], String(now))); if (rest !== resting) stmts.push(set(keys[2], rest)); }
   await env.DB.batch(stmts);
@@ -198,26 +269,39 @@ async function refreshFixtures(env, league, now) {
 
 // Saves a league's table and keeps its pinned message up to date: posted and pinned once, then only edited.
 export async function runTable(rawEnv, league, now) {
-  const env = meter(rawEnv), key = `table:${league}`;
+  const env = meter(rawEnv), key = `table:${league}`, bot = tableBotOf(league), topic = mapTopic(league, bot, 'main');
   const rows = parseTable(await fetchTable(league), league), json = JSON.stringify(rows);
-  const [old, post, paused] = await env.DB.batch([
+  if (!rows.length) return { usage: env.usage, bot, queued: 0 };
+  const [old, post, paused, topicRow] = await env.DB.batch([
     env.DB.prepare('SELECT rows FROM tables WHERE league=?').bind(league),
     env.DB.prepare('SELECT status FROM posted_events WHERE event_key=?').bind(key),
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
+    ...(topic.includes(':') ? [env.DB.prepare('SELECT value FROM settings WHERE key=?').bind(`topic:${topic}`)] : [env.DB.prepare("SELECT '1' AS value")]),
   ]);
   const status = post.results[0]?.status, posted = status && !['skipped', 'failed'].includes(status);
   const changed = old.results[0]?.rows !== json;
   const save = changed ? [env.DB.prepare('INSERT INTO tables (league, rows, updated_at) VALUES (?,?,?) ON CONFLICT (league) DO UPDATE SET rows=excluded.rows, updated_at=excluded.updated_at').bind(league, json, now)] : [];
-  const text = pinnedTable(league, rows, `${kickoffDay(now)}, ${hhmm(now)}`), base = { topic: 'main', text, rich: true };
+  if (!topicRow?.results?.[0]?.value) {
+    if (save.length) await env.DB.batch(save);
+    return { usage: env.usage, bot, queued: 0 };
+  }
+  const text = pinnedTable(league, rows, `${kickoffDay(now)}, ${hhmm(now)}`), base = { topic, text, rich: true };
   let ops = [];
   if (posted) { if (changed) ops = [{ ...base, kind: 'table_edit', action: 'edit', key: `${key}:e${now}`, target: key }]; }
   else if (!paused.results[0].p) {
     save.push(env.DB.prepare("DELETE FROM posted_events WHERE event_key IN (?, ?) AND status IN ('skipped','failed')").bind(key, `${key}:pin`));
-    ops = [{ ...base, kind: 'table', action: 'post', key }, { kind: 'pin', action: 'pin', key: `${key}:pin`, target: key, topic: 'main', text: '' }];
+    ops = [{ ...base, kind: 'table', action: 'post', key }, { kind: 'pin', action: 'pin', key: `${key}:pin`, target: key, topic, text: '' }];
   }
-  const queued = save.length || ops.length ? await enqueue(env, league, ops, now, save) : 0;
-  for (const r of rows.filter((x) => !knownCode(league, x.id))) await newTeam(env, league, r);
-  return { usage: env.usage, queued };
+  const queued = save.length || ops.length ? await enqueue(env, bot, ops, now, save) : 0;
+  if (LEAGUES.includes(league)) for (const r of rows.filter((x) => !knownCode(league, x.id))) await newTeam(env, league, r);
+  else if (!isDry(env)) {
+    const unknown = rows.filter((x) => !knownCode(league, x.id) && !LEAGUES.some((l) => knownCode(l, x.id)));
+    if (unknown.length) {
+      await env.DB.batch(unknown.map((r) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING')
+        .bind(`newcode:${r.id}`, JSON.stringify({ name: r.name, code: r.code, league }))));
+    }
+  }
+  return { usage: env.usage, bot, queued };
 }
 
 // Tells the owner once about a team that is missing from the code map.
@@ -235,11 +319,11 @@ async function newTeam(env, league, r) {
 export async function runBoard(rawEnv, clocks, before, now) {
   const env = meter(rawEnv), day = espnDay(now), key = `board:${day}`;
   const [all, post, paused] = await env.DB.batch([
-    env.DB.prepare('SELECT event_id, league, home, away, home_short, away_short, home_score, away_score, status, clock, kickoff_utc FROM matches WHERE kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc, event_id').bind(now - 86400, now + 86400),
+    env.DB.prepare('SELECT event_id, league, home, away, home_short, away_short, home_score, away_score, status, clock, kickoff_utc, state FROM matches WHERE kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc, event_id').bind(now - 86400, now + 86400),
     env.DB.prepare('SELECT status FROM posted_events WHERE event_key=?').bind(key),
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
   ]);
-  const games = all.results.filter((g) => espnDay(g.kickoff_utc) === day && LEAGUES.includes(g.league));
+  const games = all.results.filter((g) => espnDay(g.kickoff_utc) === day && ALL_COMPS.includes(g.league));
   const live = games.some((g) => ['live', 'ht'].includes(g.status));
   const status = post.results[0]?.status, posted = status && !['skipped', 'failed'].includes(status);
   if (!games.length || (!posted && (!live || paused.results[0].p))) return { usage: env.usage, live, hash: before, queued: 0 };
