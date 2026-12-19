@@ -80,6 +80,35 @@ export function nightResults(league, day, games, table, nextRounds = {}) {
   return `<h3>🌙 ${topicTitle(league)} results · ${shortDay(day)}</h3>${mainBlock}${cupBlocks}`;
 }
 
+// Removes a league table block from night-results HTML if a guard catches one on a cup-only night.
+export const stripTable = (html) => String(html || '').replace(/<h4>📊 Table<\/h4>[\s\S]*?(?=<h4>|$)/, '');
+
+// Built-in guard for night-results posts containing domestic cup games.
+export function checkCupNightPost(league, games, html) {
+  const cups = [...new Set(games.filter((g) => g.league !== league && isCup(g.league)).map((g) => g.league))];
+  if (!cups.length) return { ok: true, cups: [], issues: [] };
+  const issues = [];
+  const hasLeaguePlayed = games.some((g) => g.league === league && played(g));
+  if (!hasLeaguePlayed && /<h4>📊 Table<\/h4>|Full table/i.test(html)) {
+    issues.push('cup-only night included a league table');
+  }
+  for (const slug of cups) {
+    const label = compLabel(slug) || compName(slug);
+    const header = `<h4>${label}</h4>`;
+    const at = html.indexOf(header);
+    if (at < 0 || !label.includes('🏆')) {
+      issues.push(`${compName(slug)} section missing 🏆 label`);
+      continue;
+    }
+    const nextH4 = html.indexOf('<h4>', at + header.length);
+    const section = nextH4 < 0 ? html.slice(at) : html.slice(at, nextH4);
+    if (!/<b>Next:|next<\/b>/i.test(section)) {
+      issues.push(`${compName(slug)} section missing next-round line`);
+    }
+  }
+  return { ok: issues.length === 0, cups, issues };
+}
+
 export function dayResults(day, games) {
   const done = games.filter(played), total = done.reduce((a, g) => a + g.homeScore + g.awayScore, 0);
   const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${score(g)}${finished(g) ? scoreExtra(g) : ` (still playing, ${esc(g.display)})`}`);

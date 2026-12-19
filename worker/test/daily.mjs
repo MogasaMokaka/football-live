@@ -1,7 +1,7 @@
 // Texts of the daily posts and the failure alert rule. Usage: node test/daily.mjs
 import assert from 'node:assert/strict';
 import { shouldAlert } from '../../actions/alert.mjs';
-import { bigGame, dayResults, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp } from '../../actions/posts.mjs';
+import { bigGame, checkCupNightPost, dayResults, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp, stripTable } from '../../actions/posts.mjs';
 const goal = (d, id, name, t = 'home', o = {}) => ({ goal: true, d, id, name, t, og: 0, pen: 0, ...o });
 let n = 0;
 const g = (homeShort, awayShort, homeScore, awayScore, o = {}) => ({ id: String(++n), league: 'eng.1', homeId: homeShort, awayId: awayShort, homeShort, awayShort, homeScore, awayScore, name: 'STATUS_FULL_TIME', state: 'post', kickoff: 1797087600, details: [], display: "90'", homeForm: 'WDLLL', awayForm: '', venue: 'A & B', ...o });
@@ -46,6 +46,17 @@ assert.ok(mixed.indexOf('<h4>🏆 Coupe de France</h4>') < mixed.indexOf('Round 
 // Postponed league game + played cup game: no league table.
 const postpMix = ok(nightResults('fra.1', '20261218', [g('PSG', 'Lyon', 0, 0, { league: 'fra.1', name: 'STATUS_POSTPONED' }), cdfGame], table, {}));
 assert.ok(!/Table|Full table/.test(postpMix), postpMix);
+
+// Guard checks for cup night posts.
+assert.equal(checkCupNightPost('fra.1', [cdfGame], cupOnly).ok, true);
+assert.equal(checkCupNightPost('eng.1', [carabao], cupDraw).ok, true);
+assert.equal(checkCupNightPost('fra.1', [g('PSG', 'Lyon', 3, 1, { league: 'fra.1' }), cdfGame], mixed).ok, true);
+const badTable = `<h3>🌙 Ligue 1 results · Fri 18 Dec</h3><h4>📊 Table</h4><table><tr><td>PSG</td></tr></table><h4>🏆 Coupe de France</h4><ul><li>Nice <b>3–1</b> Toulouse</li></ul>`;
+const badCheck = checkCupNightPost('fra.1', [cdfGame], badTable);
+assert.equal(badCheck.ok, false);
+assert.ok(badCheck.issues.some((x) => /league table/.test(x)));
+assert.ok(badCheck.issues.some((x) => /next-round/.test(x)));
+assert.ok(!/Table/.test(stripTable(badTable)));
 
 assert.match(ok(roundUp([{ league: 'eng.1', table, scorers: { value: 9, names: ['X'] }, assists: null, next: [bigGame(today, { 'eng.1': table })] }])), /Aaa, 49 points \(1 ahead of Bbb\).*Most goals: X, 9.*Next big games/);
 

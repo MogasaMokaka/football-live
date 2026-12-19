@@ -3,12 +3,12 @@
 // Try by hand: node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 [--print]
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { ALL_COMPS, COMPETITIONS, compOf, isCup, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
+import { ALL_COMPS, COMPETITIONS, compName, compOf, isCup, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
 import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
-import { call } from '../worker/src/telegram.js';
-import { bigGame, dayResults, finished, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp } from './posts.mjs';
+import { call, tellOwner } from '../worker/src/telegram.js';
+import { bigGame, checkCupNightPost, dayResults, finished, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp, stripTable } from './posts.mjs';
 
 const env = process.env, dry = env.DRY_RUN !== 'false';
 const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? null : process.argv[i + 1]; };
@@ -134,12 +134,14 @@ for (const day of hour < 14 ? [yesterday, today] : [today]) {
     const list = await groupGames(tg.slugs, day);
     if (!anyPlayed(list) || !await settled(list)) return null;
     const table = hasLeaguePlayed(list, tg.table) ? await safeTable(tg.table) : null;
+    const cups = [...new Set(list.filter((g) => isCup(g.league) && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name)).map((g) => g.league))];
     const nextRounds = {};
-    for (const slug of [...new Set(list.filter((g) => isCup(g.league) && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name)).map((g) => g.league))]) {
+    for (const slug of cups) {
       const nr = await nextRoundFor(slug, day, list.filter((g) => g.league === slug)).catch(() => null);
       if (nr) nextRounds[slug] = nr;
     }
-    return nightResults(tg.key, day, list, table, nextRounds);
+    const html = nightResults(tg.key, day, list, table, nextRounds);
+    return { html, cupCheck: cups.length ? { league: tg.key, games: list, cups } : null };
   });
   // 00:30 belongs to the match day before, which lasts until 07:00 or 08:00.
   const late = day === yesterday || hour >= 0.5 && hour < 8;
@@ -254,14 +256,42 @@ for (const p of wanted) {
       else { if (r.unknown) keepText(key, metaJson); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`); throw new Error(r.error); }
       continue;
     }
-    const html = made.html || made;
+    let html = made.html || made;
+    let cupGuard = null;
+    if (made.cupCheck) {
+      cupGuard = checkCupNightPost(made.cupCheck.league, made.cupCheck.games, html);
+      if (!cupGuard.ok) {
+        const hasLeague = made.cupCheck.games.some((g) => g.league === made.cupCheck.league && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name));
+        if (!hasLeague) html = stripTable(html);
+        const msg = `⚠️ Cup night-post guard (${p.key}): ${cupGuard.issues.join('; ')}`;
+        console.warn(msg);
+        if (!print) await tellOwner(env, msg).catch(() => {});
+      }
+    }
     if (print) { console.log(`\n=== ${p.key}\n${html}`); continue; }
     if (only) { const r = await send(p, html, p.key); if (!r.ok) throw new Error(r.error); continue; }
     // Claimed before sending: whatever happens next, this post can never appear twice.
     const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
     if (!won.length) continue;
     const r = await send(p, html, key);
-    if (r.ok) { sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`); keepText(key, html); }
+    if (r.ok) {
+      sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
+      keepText(key, html);
+      // First real night post per domestic cup: send the owner a private copy with verification status once.
+      if (!toOwner && made.cupCheck?.cups?.length) {
+        for (const cupSlug of made.cupCheck.cups) {
+          const vk = `cup_verified:${cupSlug}`;
+          try {
+            const [seen] = sql(`INSERT INTO settings (key, value) VALUES ('${vk}', '${key}') ON CONFLICT (key) DO NOTHING RETURNING key`);
+            if (!seen.length) continue;
+            const head = cupGuard?.ok
+              ? `✅ First ${compName(cupSlug)} night post in the new format`
+              : `⚠️ First ${compName(cupSlug)} night post — ${cupGuard.issues.join('; ')}`;
+            await call(env, 'general', 'sendRichMessage', { chat_id: env.TG_OWNER_CHAT_ID, rich_message: { html: `<p><b>${head}</b></p>${html}` } });
+          } catch (e) { console.error(`${vk}: ${e.message}`); }
+        }
+      }
+    }
     else {
       // A clear refusal was certainly not posted, so the next run may try again. No clear answer: the next run looks for it first.
       if (r.unknown) keepText(key, html); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);
