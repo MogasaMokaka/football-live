@@ -3,7 +3,7 @@
 // Try by hand: node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 [--print]
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { ALL_COMPS, COMPETITIONS, compOf, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
+import { ALL_COMPS, COMPETITIONS, compOf, isCup, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
 import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
@@ -70,6 +70,40 @@ async function settled(list) {
   const ft = await ftTimes(list);
   return Math.max(...list.map((g) => (ft[g.id] || g.kickoff + 8100) + 900)) <= now;
 }
+const roundName = (s) => String(s || '').replace(/\bRd of (\d+)\b/i, 'Round of $1').trim();
+const slugify = (s) => roundName(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const dayNum = (iso) => (iso ? String(iso).slice(0, 10).replace(/-/g, '') : '');
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+function detailStartDay(detail, startIso, endIso) {
+  const m = /^([A-Za-z]{3,9})\s+(\d{1,2})/.exec(String(detail || '').trim());
+  if (!m) return dayNum(startIso);
+  const mon = MONTHS[m[1].slice(0, 3).toLowerCase()], d = Number(m[2]);
+  if (mon == null || !d) return dayNum(startIso);
+  const s = Date.parse(startIso || '') || Date.now(), e = Date.parse(endIso || '') || s;
+  const years = [...new Set([new Date(s).getUTCFullYear(), new Date(e).getUTCFullYear()])];
+  const pick = years.map((y) => Date.UTC(y, mon, d)).find((t) => t >= s - 7 * 86400e3 && t <= e + 7 * 86400e3) ?? Date.UTC(years[0], mon, d);
+  return new Date(pick).toISOString().slice(0, 10).replace(/-/g, '');
+}
+async function nextRoundFor(slug, day, playedGames) {
+  const raw = await json(`/site/v2/sports/soccer/${slug}/scoreboard?dates=${day}`).catch(() => null);
+  const entries = raw?.leagues?.[0]?.calendar?.[0]?.entries;
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const playedSlug = slugify(playedGames.find((g) => g.seasonSlug)?.seasonSlug || '');
+  let idx = playedSlug ? entries.findIndex((e) => slugify(e.label) === playedSlug) : -1;
+  if (idx < 0) idx = entries.findIndex((e) => day >= dayNum(e.startDate) && day <= dayNum(e.endDate));
+  if (idx < 0 || idx + 1 >= entries.length) return null;
+  const next = entries[idx + 1], name = roundName(next.label), detail = next.detail || null;
+  const targetSlug = slugify(name);
+  const candidates = [...new Set([detailStartDay(detail, next.startDate, next.endDate), dayNum(next.startDate)].filter(Boolean))];
+  let nextGames = [];
+  for (const d of candidates) {
+    const found = await games(slug, d).catch(() => []);
+    nextGames = found.filter((g) => (!g.seasonSlug || slugify(g.seasonSlug) === targetSlug) && !/POSTPONED|CANCEL/.test(g.name));
+    if (nextGames.length) break;
+  }
+  return { name, detail, games: nextGames };
+}
+const hasLeaguePlayed = (list, league) => !!league && list.some((g) => g.league === league && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name));
 const anyPlayed = (list) => list.some((g) => g.state !== 'pre' && !/POSTPONED|CANCEL/.test(g.name));
 const started = (list) => list.every((g) => g.kickoff <= now);
 
@@ -98,7 +132,14 @@ for (const day of hour < 14 ? [yesterday, today] : [today]) {
   for (const tg of TOPIC_GROUPS) add('A3', `A3:${tg.key}:${day}`, tg.bot, tg.topic, async () => {
     if (!toOwner && !known.topics[tg.topic]) return null;
     const list = await groupGames(tg.slugs, day);
-    return anyPlayed(list) && await settled(list) ? nightResults(tg.key, day, list, tg.table ? await safeTable(tg.table) : null) : null;
+    if (!anyPlayed(list) || !await settled(list)) return null;
+    const table = hasLeaguePlayed(list, tg.table) ? await safeTable(tg.table) : null;
+    const nextRounds = {};
+    for (const slug of [...new Set(list.filter((g) => isCup(g.league) && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name)).map((g) => g.league))]) {
+      const nr = await nextRoundFor(slug, day, list.filter((g) => g.league === slug)).catch(() => null);
+      if (nr) nextRounds[slug] = nr;
+    }
+    return nightResults(tg.key, day, list, table, nextRounds);
   });
   // 00:30 belongs to the match day before, which lasts until 07:00 or 08:00.
   const late = day === yesterday || hour >= 0.5 && hour < 8;

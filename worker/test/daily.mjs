@@ -24,6 +24,29 @@ assert.match(ok(dayResults('20261212', day)), /Sat 12 Dec · 2 games, 10 goals.*
 assert.ok(!/Biggest|Top scorer/.test(dayResults('20261212', [g('Aaa', 'Bbb', 1, 0, { details: [goal("1'", 'p', 'P')] })])));
 assert.match(dayResults('20261212', [g('Aaa', 'Bbb', 1, 0, { state: 'in', name: 'STATUS_SECOND_HALF', display: "67'" })]), /still playing, 67'/);
 assert.match(ok(nightResults('eng.1', '20261212', day.slice(0, 2), table)), /Aaa <b>4–0<\/b> Bbb.*4' Own \(own goal\) \(Aaa\).*Full table/);
+
+// Cup-only night: no league table even if passed, own cup section with label, next round name.
+const cdfGame = g('Nice', 'Toulouse', 2, 1, { league: 'fra.coupe_de_france', details: [goal("12'", 'p2', 'Evann Guessand')] });
+const cupOnly = ok(nightResults('fra.1', '20261218', [cdfGame], table, { 'fra.coupe_de_france': { name: 'Round of 32', detail: 'Jan 9-Feb 2', games: [] } }));
+assert.match(cupOnly, /<h4>🏆 Coupe de France<\/h4><ul><li>Nice <b>2–1<\/b> Toulouse<\/li><\/ul>/);
+assert.match(cupOnly, /Round of 32 next<\/b> \(Jan 9-Feb 2\)/);
+assert.ok(!/Table|Full table/.test(cupOnly), cupOnly);
+
+// Cup-only night with next-round pairings.
+const carabao = g('Arsenal', 'Crystal Palace', 2, 0, { league: 'eng.league_cup' });
+const cupDraw = ok(nightResults('eng.1', '20261215', [carabao], table, { 'eng.league_cup': { name: 'Semifinals', detail: 'Jan 12-Feb 2', games: [{ homeShort: 'Everton', awayShort: 'Man City' }, { homeShort: 'Liverpool', awayShort: 'Crystal Palace' }] } }));
+assert.match(cupDraw, /<h4>🏆 Carabao Cup<\/h4>.*Next: Semifinals \(Jan 12-Feb 2\)<\/b>.*Everton vs Man City.*Liverpool vs Crystal Palace/);
+assert.ok(!/Table|Full table/.test(cupDraw), cupDraw);
+
+// Mixed night: league table appears BEFORE cup section, never under cup results.
+const mixed = ok(nightResults('fra.1', '20261218', [g('PSG', 'Lyon', 3, 1, { league: 'fra.1' }), cdfGame], table, { 'fra.coupe_de_france': { name: 'Round of 32', detail: 'Jan 9-Feb 2', games: [] } }));
+assert.ok(mixed.indexOf('<h4>📊 Table</h4>') < mixed.indexOf('<h4>🏆 Coupe de France</h4>'), mixed);
+assert.ok(mixed.indexOf('<h4>🏆 Coupe de France</h4>') < mixed.indexOf('Round of 32 next'), mixed);
+
+// Postponed league game + played cup game: no league table.
+const postpMix = ok(nightResults('fra.1', '20261218', [g('PSG', 'Lyon', 0, 0, { league: 'fra.1', name: 'STATUS_POSTPONED' }), cdfGame], table, {}));
+assert.ok(!/Table|Full table/.test(postpMix), postpMix);
+
 assert.match(ok(roundUp([{ league: 'eng.1', table, scorers: { value: 9, names: ['X'] }, assists: null, next: [bigGame(today, { 'eng.1': table })] }])), /Aaa, 49 points \(1 ahead of Bbb\).*Most goals: X, 9.*Next big games/);
 
 const at = (...m) => m.map((x) => x * 60);

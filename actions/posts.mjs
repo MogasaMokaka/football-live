@@ -1,5 +1,5 @@
 // Texts of the daily posts, as Telegram rich HTML. Only reads what it is given: no network, no database.
-import { ALL_COMPS, compLabel, compName, generalName, LEAGUES } from '../worker/src/competitions.js';
+import { ALL_COMPS, compLabel, compName, generalName, isCup, LEAGUES } from '../worker/src/competitions.js';
 import { LEAGUE_NAMES, esc, hhmm, kickoffDay, scorer } from '../worker/src/format.js';
 import { isBig, rankOf, tableHtml } from '../worker/src/table.js';
 
@@ -50,11 +50,34 @@ export function overview(day, games, tables) {
 
 const goals = (g) => g.details.filter((d) => d.goal);
 const scoreExtra = (g) => (g.pen ? ` (${g.pen[0]}–${g.pen[1]} pens)` : /FINAL_AET/i.test(g.name || '') ? ' (AET)' : '');
-export function nightResults(league, day, games, table) {
-  const line = (g) => `<li>${compTag(g, league)}${off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : score(g) + scoreExtra(g)}</li>`;
-  const scorers = games.filter((g) => played(g) && goals(g).length).map((g) => `<p><b>${compTag(g, league)}${esc(g.homeShort)} ${g.homeScore}–${g.awayScore} ${esc(g.awayShort)}${scoreExtra(g)}</b><br>${goals(g).map((d) => `⚽ ${esc(d.d)} ${esc(scorer({ ...d, name: d.name }))} (${esc(d.t === 'home' ? g.homeShort : g.awayShort)})`).join('<br>')}</p>`);
-  const tableBlock = table?.length ? `<h4>📊 Table</h4>${tableHtml(table, league)}` : '';
-  return `<h3>🌙 ${topicTitle(league)} results · ${shortDay(day)}</h3><ul>${games.map(line).join('')}</ul>${scorers.length ? `<details><summary>Scorers</summary>${scorers.join('')}</details>` : ''}${tableBlock}`;
+export function nightResults(league, day, games, table, nextRounds = {}) {
+  const cupSlugs = [...new Set(games.filter((g) => g.league !== league && isCup(g.league)).map((g) => g.league))];
+  const nonCup = games.filter((g) => !cupSlugs.includes(g.league));
+  const line = (g, tag = true) => `<li>${tag ? compTag(g, league) : ''}${off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : score(g) + scoreExtra(g)}</li>`;
+  const scorerList = (list, tag = true) => {
+    const items = list.filter((g) => played(g) && goals(g).length).map((g) => `<p><b>${tag ? compTag(g, league) : ''}${esc(g.homeShort)} ${g.homeScore}–${g.awayScore} ${esc(g.awayShort)}${scoreExtra(g)}</b><br>${goals(g).map((d) => `⚽ ${esc(d.d)} ${esc(scorer({ ...d, name: d.name }))} (${esc(d.t === 'home' ? g.homeShort : g.awayShort)})`).join('<br>')}</p>`);
+    return items.length ? `<details><summary>Scorers</summary>${items.join('')}</details>` : '';
+  };
+  const hasLeaguePlayed = nonCup.some((g) => g.league === league && played(g));
+  const tableBlock = table?.length && hasLeaguePlayed ? `<h4>📊 Table</h4>${tableHtml(table, league)}` : '';
+  const mainBlock = nonCup.length ? `<ul>${nonCup.map((g) => line(g, true)).join('')}</ul>${scorerList(nonCup, true)}${tableBlock}` : '';
+  const nextBlock = (slug) => {
+    const nr = nextRounds[slug];
+    if (!nr?.name) return '';
+    const when = nr.detail ? ` (${esc(nr.detail)})` : '';
+    if (nr.games?.length) {
+      const ties = nr.games.map((g) => `<li>${esc(g.homeShort)} vs ${esc(g.awayShort)}</li>`).join('');
+      return nr.games.length > 8
+        ? `<p><b>Next: ${esc(nr.name)}${when}</b></p><details><summary>Draw (${nr.games.length} ties)</summary><ul>${ties}</ul></details>`
+        : `<p><b>Next: ${esc(nr.name)}${when}</b></p><ul>${ties}</ul>`;
+    }
+    return `<p><b>${esc(nr.name)} next</b>${when}</p>`;
+  };
+  const cupBlocks = cupSlugs.map((slug) => {
+    const list = games.filter((g) => g.league === slug);
+    return `<h4>${compLabel(slug) || compName(slug)}</h4><ul>${list.map((g) => line(g, false)).join('')}</ul>${scorerList(list, false)}${nextBlock(slug)}`;
+  }).join('');
+  return `<h3>🌙 ${topicTitle(league)} results · ${shortDay(day)}</h3>${mainBlock}${cupBlocks}`;
 }
 
 export function dayResults(day, games) {

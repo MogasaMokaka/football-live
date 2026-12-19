@@ -49,6 +49,7 @@ export function parseBoard(json) {
       leg: c.leg?.value || null, agg, pen,
       winner: home.winner ? 'home' : away.winner ? 'away' : null,
       round: c.series?.title || c.notes?.[0]?.headline || null,
+      seasonSlug: e.season?.slug || null,
     };
   });
 }
