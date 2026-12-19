@@ -163,18 +163,19 @@ await test('heartbeat check logic: fresh, stale, missing, undelivered', async ()
   assert.equal(checkHeartbeat(String(now - 60), 1, now).ok, false);
 });
 
-await test('topscorers: 4-category in-place navigation, legacy callback, empty stats, esc(), not modified, byte limits', async () => {
+await test('topscorers: 4-category Rich Message navigation, full names, numeric values, legacy callback, empty stats, esc(), not modified, byte limits', async () => {
   const now = 1_800_000_000;
   const tgCalls = [];
   let espnCalls = 0;
   let forceNotModified = false;
+  let rejectPlainToRich = false;
   globalThis.fetch = async (u, i) => {
     if (u.includes('/statistics')) {
       espnCalls++;
       if (u.includes('uefa.euroq')) return new Response(JSON.stringify({ stats: [] }));
       return new Response(JSON.stringify({ stats: [
-        { name: 'goalsLeaders', leaders: [{ athlete: { displayName: 'O\'Brien <A&B>', team: { abbreviation: 'A&B' } }, displayValue: '11' }] },
-        { name: 'assistsLeaders', leaders: [{ athlete: { displayName: 'Saka & Co', team: { abbreviation: 'ARS' } }, displayValue: '9' }] },
+        { name: 'goalsLeaders', leaders: [{ athlete: { displayName: 'O\'Brien <A&B>', team: { displayName: 'Brighton & Hove Albion', abbreviation: 'BHA' } }, displayValue: 'Matches: 15, Goals: 11', value: 11 }] },
+        { name: 'assistsLeaders', leaders: [{ athlete: { displayName: 'Saka & Co', team: { displayName: 'Arsenal', abbreviation: 'ARS' } }, displayValue: 'Matches: 14, Assists: 9', value: 9 }] },
       ] }));
     }
     const body = JSON.parse(i.body);
@@ -183,40 +184,51 @@ await test('topscorers: 4-category in-place navigation, legacy callback, empty s
     if (method === 'editMessageText' && forceNotModified) {
       return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' }));
     }
+    if (method === 'editMessageText' && rejectPlainToRich) {
+      return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message cannot be edited into rich message' }));
+    }
     return new Response(JSON.stringify({ ok: true, result: { message_id: body.message_id || 77 } }));
   };
   const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
   const say = (text) => webhook(req({ message: { text, chat: { id: 42, type: 'private' }, from: { id: 42 } } }), env, async () => null, now);
   const tap = (data, message_id = 77) => webhook(req({ callback_query: { id: `cb_${data}`, data, from: { id: 42 }, message: { message_id, chat: { id: 42, type: 'private' } } } }), env, async () => null, now);
 
-  // Level 1: /topscorers -> 4 categories, all callback_data <= 64 bytes
+  // Level 1: /topscorers -> Rich Message with 4 categories, all callback_data <= 64 bytes
   await say('/topscorers');
   const menuCall = tgCalls.at(-1);
-  assert.equal(menuCall.method, 'sendMessage');
+  assert.equal(menuCall.method, 'sendRichMessage');
+  assert.match(menuCall.body.rich_message.html, /Top scorers &amp; assists/);
   const menuBtns = menuCall.body.reply_markup.inline_keyboard.flat();
   assert.equal(menuBtns.length, 4);
   for (const b of menuBtns) assert.ok(Buffer.byteLength(b.callback_data, 'utf8') < 64);
 
-  // Level 2: tap UEFA category -> edits in place, has 3 comps + Categories button
+  // Level 2: tap UEFA category -> edits in place as Rich Message, has 3 comps + Categories button
   await tap('sc:cat:uefa');
   assert.equal(tgCalls.at(-2).method, 'answerCallbackQuery');
   const catCall = tgCalls.at(-1);
   assert.equal(catCall.method, 'editMessageText');
   assert.equal(catCall.body.message_id, 77);
+  assert.match(catCall.body.rich_message.html, /UEFA/);
   const catBtns = catCall.body.reply_markup.inline_keyboard.flat();
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.champions'));
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa'));
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa.conf'));
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:menu' && /Categories/.test(b.text)));
 
-  // Level 3: tap Champions League -> edits in place, Goals & Assists, HTML escaped, Back + Menu
+  // Level 3: tap Champions League -> Rich Message bordered compact table + <details> Top assists + full names + numeric values only
   await tap('sc:s:uefa.champions');
   assert.equal(espnCalls, 1);
   const statsCall = tgCalls.at(-1);
   assert.equal(statsCall.method, 'editMessageText');
-  assert.match(statsCall.body.text, /Champions League leaders/);
-  assert.match(statsCall.body.text, /Top scorers[\s\S]*O'Brien &lt;A&amp;B&gt; \(A&amp;B\) — <b>11<\/b>/);
-  assert.match(statsCall.body.text, /Top assists[\s\S]*Saka &amp; Co \(ARS\) — <b>9<\/b>/);
+  const html = statsCall.body.rich_message.html;
+  assert.match(html, /<h3>⚽ Champions League leaders<\/h3>/);
+  assert.match(html, /<h4>Top scorers<\/h4><table bordered compact><tr><th align="center">#<\/th><th>Player<\/th><th align="center">Team<\/th><th align="center">G<\/th><\/tr>/);
+  assert.match(html, /<td>O'Brien &lt;A&amp;B&gt;<\/td><td align="center">Brighton &amp; Hove Albion<\/td><td align="center"><b>11<\/b><\/td>/);
+  assert.match(html, /<details><summary>Top assists<\/summary><table bordered compact><tr><th align="center">#<\/th><th>Player<\/th><th align="center">Team<\/th><th align="center">A<\/th><\/tr>/);
+  assert.match(html, /<td>Saka &amp; Co<\/td><td align="center">Arsenal<\/td><td align="center"><b>9<\/b><\/td>/);
+  assert.ok(!html.includes('Matches:'), 'must not include Matches: text');
+  const cacheRow = env.DB.raw.prepare("SELECT key FROM cmd_cache WHERE key='leaders:v2:uefa.champions'").get();
+  assert.ok(cacheRow, 'must use leaders:v2: cache key');
   const statsBtns = statsCall.body.reply_markup.inline_keyboard.flat();
   assert.ok(statsBtns.some((b) => b.callback_data === 'sc:cat:uefa' && /Back/.test(b.text)));
   assert.ok(statsBtns.some((b) => b.callback_data === 'sc:menu' && /Menu/.test(b.text)));
@@ -224,23 +236,30 @@ await test('topscorers: 4-category in-place navigation, legacy callback, empty s
   // Back to category -> Back to Menu
   await tap('sc:cat:uefa');
   assert.equal(tgCalls.at(-1).method, 'editMessageText');
-  assert.match(tgCalls.at(-1).body.text, /UEFA/);
+  assert.match(tgCalls.at(-1).body.rich_message.html, /UEFA/);
   await tap('sc:menu');
   assert.equal(tgCalls.at(-1).method, 'editMessageText');
-  assert.match(tgCalls.at(-1).body.text, /Choose a category/);
+  assert.match(tgCalls.at(-1).body.rich_message.html, /Choose a category/);
 
-  // Backward compatibility: legacy `scorers:eng.1` button still renders stats with Back + Menu
+  // Backward compatibility: legacy `scorers:eng.1` button still renders Rich Message with Back + Menu
   await tap('scorers:eng.1', 55);
   const legacyCall = tgCalls.at(-1);
   assert.equal(legacyCall.method, 'editMessageText');
   assert.equal(legacyCall.body.message_id, 55);
-  assert.match(legacyCall.body.text, /Premier League leaders/);
+  assert.match(legacyCall.body.rich_message.html, /<h3>⚽ Premier League leaders<\/h3>/);
   assert.ok(legacyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:cat:top5'));
 
-  // Empty ESPN response -> friendly message + Back & Menu buttons
+  // Backward compatibility fallback: if Telegram rejects editing an old plain message into a rich message, send a fresh rich message
+  rejectPlainToRich = true;
+  await tap('scorers:eng.1', 56);
+  assert.equal(tgCalls.at(-1).method, 'sendRichMessage');
+  assert.match(tgCalls.at(-1).body.rich_message.html, /<h3>⚽ Premier League leaders<\/h3>/);
+  rejectPlainToRich = false;
+
+  // Empty ESPN response -> friendly Rich Message + Back & Menu buttons
   await tap('sc:s:uefa.euroq', 77);
   const emptyCall = tgCalls.at(-1);
-  assert.match(emptyCall.body.text, /No scorer stats available yet for this competition/);
+  assert.match(emptyCall.body.rich_message.html, /<h3>⚽ Euro 2028 Qualifying leaders<\/h3><p>No scorer stats available yet for this competition\.<\/p>/);
   assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:cat:intl'));
   assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:menu'));
 

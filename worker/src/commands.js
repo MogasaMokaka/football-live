@@ -76,11 +76,15 @@ async function recordUsage(env, hash, now) {
 }
 
 const sendText = (env, chat_id, text, extra = {}) => call(env, 'general', 'sendMessage', { chat_id, text: text.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
-const editText = (env, chat_id, message_id, text, extra = {}) => call(env, 'general', 'editMessageText', { chat_id, message_id, text: text.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
-const showText = (env, chat_id, message_id, text, reply_markup) => (message_id
-  ? editText(env, chat_id, message_id, text, { reply_markup })
-  : sendText(env, chat_id, text, { reply_markup }));
-const sendRich = (env, chat_id, html) => call(env, 'general', 'sendRichMessage', { chat_id, rich_message: { html } });
+const sendRich = (env, chat_id, html, extra = {}) => call(env, 'general', 'sendRichMessage', { chat_id, rich_message: { html }, ...extra });
+const editRich = (env, chat_id, message_id, html, extra = {}) => call(env, 'general', 'editMessageText', { chat_id, message_id, rich_message: { html }, ...extra });
+async function showRich(env, chat_id, message_id, html, reply_markup) {
+  if (!message_id) return sendRich(env, chat_id, html, { reply_markup });
+  const r = await editRich(env, chat_id, message_id, html, { reply_markup });
+  // If an older plain message cannot be edited into a rich message, send a fresh rich message instead.
+  if (!r.ok && !r.retry && !r.unknown) return sendRich(env, chat_id, html, { reply_markup });
+  return r;
+}
 
 const EAT_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', weekday: 'short', day: 'numeric', month: 'short' });
 const eatWhen = (sec) => `${EAT_DAY.format(new Date(sec * 1000)).replace(',', '')}, ${hhmm(sec)}`;
@@ -106,7 +110,7 @@ async function getTable(env, slug, now) {
 }
 
 async function getLeaders(env, slug, now) {
-  const key = `leaders:${slug}`;
+  const key = `leaders:v2:${slug}`;
   const cached = await env.DB.prepare('SELECT value FROM cmd_cache WHERE key=? AND expires_at>?').bind(key, now).first();
   if (cached) return JSON.parse(cached.value);
   const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/statistics`, { signal: AbortSignal.timeout(10000), headers: { accept: 'application/json' } });
@@ -114,11 +118,25 @@ async function getLeaders(env, slug, now) {
   const j = await r.json();
   const stats = j.stats || [];
   const pick = (name) => (stats.find((s) => s.name === name)?.leaders || []).slice(0, 10).map((p, i) => ({
-    rank: i + 1, name: p.athlete?.displayName || 'Unknown', team: p.athlete?.team?.abbreviation || p.athlete?.team?.shortDisplayName || '', value: p.displayValue ?? p.value ?? 0,
+    rank: i + 1,
+    name: p.athlete?.displayName || 'Unknown',
+    team: p.athlete?.team?.displayName || p.athlete?.team?.name || p.athlete?.team?.abbreviation || '',
+    value: p.value ?? 0,
   }));
   const data = { goals: pick('goalsLeaders'), assists: pick('assistsLeaders'), at: now };
   await env.DB.prepare('INSERT INTO cmd_cache (key, value, expires_at) VALUES (?,?,?) ON CONFLICT (key) DO UPDATE SET value=excluded.value, expires_at=excluded.expires_at').bind(key, JSON.stringify(data), now + CACHE_TTL).run();
   return data;
+}
+
+function leadersHtml(slug, data) {
+  const header = `<h3>⚽ ${esc(compName(slug))} leaders</h3>`;
+  if (!data.goals.length && !data.assists.length) {
+    return `${header}<p>No scorer stats available yet for this competition.</p>`;
+  }
+  const tbl = (rows, col) => (rows.length
+    ? `<table bordered compact><tr><th align="center">#</th><th>Player</th><th align="center">Team</th><th align="center">${col}</th></tr>${rows.map((r) => `<tr><td align="center">${r.rank}</td><td>${esc(r.name)}</td><td align="center">${esc(r.team)}</td><td align="center"><b>${esc(r.value)}</b></td></tr>`).join('')}</table>`
+    : '<p>No data available yet.</p>');
+  return `${header}<h4>Top scorers</h4>${tbl(data.goals, 'G')}<details><summary>Top assists</summary>${tbl(data.assists, 'A')}</details><p>Updated ${kickoffDay(data.at)}, ${hhmm(data.at)} EAT</p>`;
 }
 
 function scorerMenuView(note = '') {
@@ -127,7 +145,7 @@ function scorerMenuView(note = '') {
     rows.push(SCORER_CATEGORIES.slice(i, i + 2).map((c) => ({ text: c.label, callback_data: `sc:cat:${c.id}` })));
   }
   return {
-    text: `${note ? `${note}\n\n` : ''}<b>⚽ Top scorers &amp; assists</b>\nChoose a category:`,
+    html: `${note ? `<p>${note}</p>` : ''}<h3>⚽ Top scorers &amp; assists</h3><p>Choose a category:</p>`,
     reply_markup: { inline_keyboard: rows },
   };
 }
@@ -141,7 +159,7 @@ function scorerCategoryView(catId) {
   }
   rows.push([{ text: '⬅️ Categories', callback_data: 'sc:menu' }]);
   return {
-    text: `<b>${esc(cat.label)}</b>\nChoose a competition:`,
+    html: `<h3>${esc(cat.label)}</h3><p>Choose a competition:</p>`,
     reply_markup: { inline_keyboard: rows },
   };
 }
@@ -151,28 +169,7 @@ function scorerStatsView(slug, data) {
   const nav = cat
     ? [[{ text: '⬅️ Back', callback_data: `sc:cat:${cat.id}` }, { text: '🏠 Menu', callback_data: 'sc:menu' }]]
     : [[{ text: '🏠 Menu', callback_data: 'sc:menu' }]];
-  const header = `<b>⚽ ${esc(compName(slug))} leaders</b>`;
-  if (!data.goals.length && !data.assists.length) {
-    return {
-      text: `${header}\n\nNo scorer stats available yet for this competition.`,
-      reply_markup: { inline_keyboard: nav },
-    };
-  }
-  const fmtList = (rows, empty) => (rows.length
-    ? rows.map((r) => `${r.rank}. ${esc(r.name)}${r.team ? ` (${esc(r.team)})` : ''} — <b>${esc(r.value)}</b>`).join('\n')
-    : empty);
-  const text = [
-    header,
-    '',
-    '<b>Top scorers</b>',
-    fmtList(data.goals, 'No scorer stats available yet.'),
-    '',
-    '<b>Top assists</b>',
-    fmtList(data.assists, 'No assist stats available yet.'),
-    '',
-    `<i>Updated ${kickoffDay(data.at)}, ${hhmm(data.at)} EAT</i>`,
-  ].join('\n');
-  return { text, reply_markup: { inline_keyboard: nav } };
+  return { html: leadersHtml(slug, data), reply_markup: { inline_keyboard: nav } };
 }
 
 export async function handleScorerCallback(env, chatId, messageId, rawData, isOwner, now) {
@@ -204,7 +201,7 @@ export async function handleScorerCallback(env, chatId, messageId, rawData, isOw
     }
   }
 
-  await showText(env, chatId, messageId, view.text, view.reply_markup);
+  await showRich(env, chatId, messageId, view.html, view.reply_markup);
   return true;
 }
 
@@ -276,12 +273,12 @@ export async function handleMember(env, chatId, cmd, arg, isOwner, now) {
     const slug = resolve(arg, SCORER_COMPS);
     if (!slug) {
       const view = scorerMenuView(arg ? `Unknown competition "${esc(arg)}".` : '');
-      await sendText(env, chatId, view.text, { reply_markup: view.reply_markup });
+      await sendRich(env, chatId, view.html, { reply_markup: view.reply_markup });
       return;
     }
     const data = await getLeaders(env, slug, now);
     const view = scorerStatsView(slug, data);
-    await sendText(env, chatId, view.text, { reply_markup: view.reply_markup });
+    await sendRich(env, chatId, view.html, { reply_markup: view.reply_markup });
     return;
   }
 
