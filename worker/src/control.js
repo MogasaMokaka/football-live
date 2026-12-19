@@ -1,5 +1,5 @@
 // Owner commands (/pause, /resume, /status) and the one-time first match report.
-import { handleMember } from './commands.js';
+import { handleMember, handleScorerCallback } from './commands.js';
 import { ALL_COMPS, compLabel, compName, fixedBot, LEAGUE_BOTS, LEAGUES, SENDERS } from './competitions.js';
 import { LEAGUE_NAMES } from './format.js';
 import { PAUSED } from './store.js';
@@ -117,10 +117,16 @@ export async function webhook(req, env, getUsage, now) {
   const cb = body?.callback_query;
   if (cb) {
     if (cb.from?.is_bot || cb.message?.chat?.type !== 'private') return ok();
-    const chatId = cb.message.chat.id, isOwner = String(chatId) === owner && String(cb.from.id) === owner;
+    const chatId = cb.message.chat.id, messageId = cb.message.message_id ?? null;
+    const isOwner = String(chatId) === owner && String(cb.from.id) === owner;
     await call(env, 'general', 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
-    const [kind, arg] = String(cb.data || '').split(':');
-    const cmd = kind === 'table' ? '/table' : kind === 'scorers' ? '/topscorers' : null;
+    const dataStr = String(cb.data || '');
+    if (dataStr.startsWith('sc:') || dataStr.startsWith('scorers:')) {
+      try { await handleScorerCallback(env, chatId, messageId, dataStr, isOwner, now); } catch (e) { console.error('callback failed:', e.message); }
+      return ok();
+    }
+    const [kind, arg] = dataStr.split(':');
+    const cmd = kind === 'table' ? '/table' : null;
     if (cmd) try { await handleMember(env, chatId, cmd, arg || '', isOwner, now); } catch (e) { console.error('callback failed:', e.message); }
     return ok();
   }

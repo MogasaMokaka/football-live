@@ -162,3 +162,99 @@ await test('heartbeat check logic: fresh, stale, missing, undelivered', async ()
   assert.equal(checkHeartbeat(null, 0, now).ok, false);
   assert.equal(checkHeartbeat(String(now - 60), 1, now).ok, false);
 });
+
+await test('topscorers: 4-category in-place navigation, legacy callback, empty stats, esc(), not modified, byte limits', async () => {
+  const now = 1_800_000_000;
+  const tgCalls = [];
+  let espnCalls = 0;
+  let forceNotModified = false;
+  globalThis.fetch = async (u, i) => {
+    if (u.includes('/statistics')) {
+      espnCalls++;
+      if (u.includes('uefa.euroq')) return new Response(JSON.stringify({ stats: [] }));
+      return new Response(JSON.stringify({ stats: [
+        { name: 'goalsLeaders', leaders: [{ athlete: { displayName: 'O\'Brien <A&B>', team: { abbreviation: 'A&B' } }, displayValue: '11' }] },
+        { name: 'assistsLeaders', leaders: [{ athlete: { displayName: 'Saka & Co', team: { abbreviation: 'ARS' } }, displayValue: '9' }] },
+      ] }));
+    }
+    const body = JSON.parse(i.body);
+    const method = u.split('/').pop();
+    tgCalls.push({ method, body });
+    if (method === 'editMessageText' && forceNotModified) {
+      return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' }));
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: body.message_id || 77 } }));
+  };
+  const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
+  const say = (text) => webhook(req({ message: { text, chat: { id: 42, type: 'private' }, from: { id: 42 } } }), env, async () => null, now);
+  const tap = (data, message_id = 77) => webhook(req({ callback_query: { id: `cb_${data}`, data, from: { id: 42 }, message: { message_id, chat: { id: 42, type: 'private' } } } }), env, async () => null, now);
+
+  // Level 1: /topscorers -> 4 categories, all callback_data <= 64 bytes
+  await say('/topscorers');
+  const menuCall = tgCalls.at(-1);
+  assert.equal(menuCall.method, 'sendMessage');
+  const menuBtns = menuCall.body.reply_markup.inline_keyboard.flat();
+  assert.equal(menuBtns.length, 4);
+  for (const b of menuBtns) assert.ok(Buffer.byteLength(b.callback_data, 'utf8') < 64);
+
+  // Level 2: tap UEFA category -> edits in place, has 3 comps + Categories button
+  await tap('sc:cat:uefa');
+  assert.equal(tgCalls.at(-2).method, 'answerCallbackQuery');
+  const catCall = tgCalls.at(-1);
+  assert.equal(catCall.method, 'editMessageText');
+  assert.equal(catCall.body.message_id, 77);
+  const catBtns = catCall.body.reply_markup.inline_keyboard.flat();
+  assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.champions'));
+  assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa'));
+  assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa.conf'));
+  assert.ok(catBtns.some((b) => b.callback_data === 'sc:menu' && /Categories/.test(b.text)));
+
+  // Level 3: tap Champions League -> edits in place, Goals & Assists, HTML escaped, Back + Menu
+  await tap('sc:s:uefa.champions');
+  assert.equal(espnCalls, 1);
+  const statsCall = tgCalls.at(-1);
+  assert.equal(statsCall.method, 'editMessageText');
+  assert.match(statsCall.body.text, /Champions League leaders/);
+  assert.match(statsCall.body.text, /Top scorers[\s\S]*O'Brien &lt;A&amp;B&gt; \(A&amp;B\) — <b>11<\/b>/);
+  assert.match(statsCall.body.text, /Top assists[\s\S]*Saka &amp; Co \(ARS\) — <b>9<\/b>/);
+  const statsBtns = statsCall.body.reply_markup.inline_keyboard.flat();
+  assert.ok(statsBtns.some((b) => b.callback_data === 'sc:cat:uefa' && /Back/.test(b.text)));
+  assert.ok(statsBtns.some((b) => b.callback_data === 'sc:menu' && /Menu/.test(b.text)));
+
+  // Back to category -> Back to Menu
+  await tap('sc:cat:uefa');
+  assert.equal(tgCalls.at(-1).method, 'editMessageText');
+  assert.match(tgCalls.at(-1).body.text, /UEFA/);
+  await tap('sc:menu');
+  assert.equal(tgCalls.at(-1).method, 'editMessageText');
+  assert.match(tgCalls.at(-1).body.text, /Choose a category/);
+
+  // Backward compatibility: legacy `scorers:eng.1` button still renders stats with Back + Menu
+  await tap('scorers:eng.1', 55);
+  const legacyCall = tgCalls.at(-1);
+  assert.equal(legacyCall.method, 'editMessageText');
+  assert.equal(legacyCall.body.message_id, 55);
+  assert.match(legacyCall.body.text, /Premier League leaders/);
+  assert.ok(legacyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:cat:top5'));
+
+  // Empty ESPN response -> friendly message + Back & Menu buttons
+  await tap('sc:s:uefa.euroq', 77);
+  const emptyCall = tgCalls.at(-1);
+  assert.match(emptyCall.body.text, /No scorer stats available yet for this competition/);
+  assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:cat:intl'));
+  assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:menu'));
+
+  // "message is not modified" handled gracefully without throwing
+  forceNotModified = true;
+  await tap('sc:s:uefa.euroq', 77);
+  assert.equal(tgCalls.at(-1).method, 'editMessageText');
+
+  // Verify every competition button callback_data across all 4 categories is well under 64 bytes
+  for (const catId of ['top5', 'uefa', 'cups', 'intl']) {
+    forceNotModified = false;
+    await tap(`sc:cat:${catId}`, 77);
+    for (const b of tgCalls.at(-1).body.reply_markup.inline_keyboard.flat()) {
+      assert.ok(Buffer.byteLength(b.callback_data, 'utf8') < 64, `callback_data too long: ${b.callback_data}`);
+    }
+  }
+});

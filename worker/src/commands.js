@@ -1,6 +1,6 @@
 // Public member commands in private chat with the General bot.
 // Stores zero personal data (only a truncated SHA-256 hash of chat.id for rate limits & user counts).
-import { ALL_COMPS, compName, generalName, LEAGUES, TABLE_COMPS } from './competitions.js';
+import { ALL_COMPS, compName, generalName, TABLE_COMPS } from './competitions.js';
 import { fetchTable } from './espn.js';
 import { esc, hhmm, kickoffDay, LEAGUE_NAMES, teamName } from './format.js';
 import { parseTable, pinnedTable } from './table.js';
@@ -8,6 +8,16 @@ import { call } from './telegram.js';
 
 const CACHE_TTL = 600; // 10 minutes
 const RATE_LIMIT = 10; // commands per minute per chat
+
+export const SCORER_CATEGORIES = [
+  { id: 'top5', label: '⚽ Top 5 Leagues', slugs: ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'] },
+  { id: 'uefa', label: '🇪🇺 UEFA', slugs: ['uefa.champions', 'uefa.europa', 'uefa.europa.conf'] },
+  { id: 'cups', label: '🏆 Domestic Cups', slugs: ['eng.fa', 'eng.league_cup', 'esp.copa_del_rey', 'ita.coppa_italia', 'ger.dfb_pokal', 'fra.coupe_de_france'] },
+  { id: 'intl', label: '🌍 Internationals', slugs: ['uefa.nations', 'uefa.euroq', 'concacaf.nations.league', 'caf.nations_qual', 'afc.asian.cup'] },
+];
+export const SCORER_COMPS = SCORER_CATEGORIES.flatMap((c) => c.slugs);
+const categoryOfSlug = (slug) => SCORER_CATEGORIES.find((c) => c.slugs.includes(slug)) || null;
+const categoryOfId = (id) => SCORER_CATEGORIES.find((c) => c.id === id) || null;
 
 const ALIASES = {
   pl: 'eng.1', epl: 'eng.1', premier: 'eng.1', premierleague: 'eng.1', eng: 'eng.1', 'eng.1': 'eng.1',
@@ -18,6 +28,17 @@ const ALIASES = {
   ucl: 'uefa.champions', cl: 'uefa.champions', champions: 'uefa.champions', 'uefa.champions': 'uefa.champions',
   uel: 'uefa.europa', el: 'uefa.europa', europa: 'uefa.europa', 'uefa.europa': 'uefa.europa',
   uecl: 'uefa.europa.conf', ecl: 'uefa.europa.conf', conf: 'uefa.europa.conf', conference: 'uefa.europa.conf', 'uefa.europa.conf': 'uefa.europa.conf',
+  facup: 'eng.fa', fa: 'eng.fa', 'eng.fa': 'eng.fa',
+  carabao: 'eng.league_cup', eflcup: 'eng.league_cup', leaguecup: 'eng.league_cup', 'eng.league_cup': 'eng.league_cup',
+  copadelrey: 'esp.copa_del_rey', cdr: 'esp.copa_del_rey', 'esp.copa_del_rey': 'esp.copa_del_rey',
+  coppaitalia: 'ita.coppa_italia', 'ita.coppa_italia': 'ita.coppa_italia',
+  dfbpokal: 'ger.dfb_pokal', dfb: 'ger.dfb_pokal', 'ger.dfb_pokal': 'ger.dfb_pokal',
+  coupedefrance: 'fra.coupe_de_france', cdf: 'fra.coupe_de_france', 'fra.coupe_de_france': 'fra.coupe_de_france',
+  nationsleague: 'uefa.nations', unl: 'uefa.nations', 'uefa.nations': 'uefa.nations',
+  euroq: 'uefa.euroq', euroqualifying: 'uefa.euroq', 'uefa.euroq': 'uefa.euroq',
+  concacaf: 'concacaf.nations.league', cnl: 'concacaf.nations.league', 'concacaf.nations.league': 'concacaf.nations.league',
+  afcon: 'caf.nations_qual', afconq: 'caf.nations_qual', 'caf.nations_qual': 'caf.nations_qual',
+  asiancup: 'afc.asian.cup', afc: 'afc.asian.cup', 'afc.asian.cup': 'afc.asian.cup',
 };
 const resolve = (raw, allowed) => {
   const key = String(raw || '').toLowerCase().replace(/[\s_-]+/g, '');
@@ -55,6 +76,10 @@ async function recordUsage(env, hash, now) {
 }
 
 const sendText = (env, chat_id, text, extra = {}) => call(env, 'general', 'sendMessage', { chat_id, text: text.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
+const editText = (env, chat_id, message_id, text, extra = {}) => call(env, 'general', 'editMessageText', { chat_id, message_id, text: text.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
+const showText = (env, chat_id, message_id, text, reply_markup) => (message_id
+  ? editText(env, chat_id, message_id, text, { reply_markup })
+  : sendText(env, chat_id, text, { reply_markup }));
 const sendRich = (env, chat_id, html) => call(env, 'general', 'sendRichMessage', { chat_id, rich_message: { html } });
 
 const EAT_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Dar_es_Salaam', weekday: 'short', day: 'numeric', month: 'short' });
@@ -96,11 +121,91 @@ async function getLeaders(env, slug, now) {
   return data;
 }
 
-function leadersHtml(slug, data) {
-  const tbl = (rows, col) => rows.length
-    ? `<table bordered compact><tr><th align="center">#</th><th>Player</th><th align="center">Team</th><th align="center">${col}</th></tr>${rows.map((r) => `<tr><td align="center">${r.rank}</td><td>${esc(r.name)}</td><td align="center">${esc(r.team)}</td><td align="center"><b>${esc(r.value)}</b></td></tr>`).join('')}</table>`
-    : '<p>No data available yet.</p>';
-  return `<h3>⚽ ${esc(compName(slug))} leaders</h3><h4>Top scorers</h4>${tbl(data.goals, 'G')}<details><summary>Top assists</summary>${tbl(data.assists, 'A')}</details><p>Updated ${kickoffDay(data.at)}, ${hhmm(data.at)} EAT</p>`;
+function scorerMenuView(note = '') {
+  const rows = [];
+  for (let i = 0; i < SCORER_CATEGORIES.length; i += 2) {
+    rows.push(SCORER_CATEGORIES.slice(i, i + 2).map((c) => ({ text: c.label, callback_data: `sc:cat:${c.id}` })));
+  }
+  return {
+    text: `${note ? `${note}\n\n` : ''}<b>⚽ Top scorers &amp; assists</b>\nChoose a category:`,
+    reply_markup: { inline_keyboard: rows },
+  };
+}
+
+function scorerCategoryView(catId) {
+  const cat = categoryOfId(catId);
+  if (!cat) return scorerMenuView();
+  const rows = [];
+  for (let i = 0; i < cat.slugs.length; i += 2) {
+    rows.push(cat.slugs.slice(i, i + 2).map((s) => ({ text: generalName(s), callback_data: `sc:s:${s}` })));
+  }
+  rows.push([{ text: '⬅️ Categories', callback_data: 'sc:menu' }]);
+  return {
+    text: `<b>${esc(cat.label)}</b>\nChoose a competition:`,
+    reply_markup: { inline_keyboard: rows },
+  };
+}
+
+function scorerStatsView(slug, data) {
+  const cat = categoryOfSlug(slug);
+  const nav = cat
+    ? [[{ text: '⬅️ Back', callback_data: `sc:cat:${cat.id}` }, { text: '🏠 Menu', callback_data: 'sc:menu' }]]
+    : [[{ text: '🏠 Menu', callback_data: 'sc:menu' }]];
+  const header = `<b>⚽ ${esc(compName(slug))} leaders</b>`;
+  if (!data.goals.length && !data.assists.length) {
+    return {
+      text: `${header}\n\nNo scorer stats available yet for this competition.`,
+      reply_markup: { inline_keyboard: nav },
+    };
+  }
+  const fmtList = (rows, empty) => (rows.length
+    ? rows.map((r) => `${r.rank}. ${esc(r.name)}${r.team ? ` (${esc(r.team)})` : ''} — <b>${esc(r.value)}</b>`).join('\n')
+    : empty);
+  const text = [
+    header,
+    '',
+    '<b>Top scorers</b>',
+    fmtList(data.goals, 'No scorer stats available yet.'),
+    '',
+    '<b>Top assists</b>',
+    fmtList(data.assists, 'No assist stats available yet.'),
+    '',
+    `<i>Updated ${kickoffDay(data.at)}, ${hhmm(data.at)} EAT</i>`,
+  ].join('\n');
+  return { text, reply_markup: { inline_keyboard: nav } };
+}
+
+export async function handleScorerCallback(env, chatId, messageId, rawData, isOwner, now) {
+  const dataStr = String(rawData || '');
+  if (!(dataStr === 'sc:menu' || dataStr.startsWith('sc:cat:') || dataStr.startsWith('sc:s:') || dataStr.startsWith('scorers:'))) {
+    return false;
+  }
+
+  const hash = await hashChat(chatId);
+  if (!isOwner) {
+    const rate = await checkRate(env, hash, now);
+    if (rate === 'drop') return true;
+    if (rate === 'warn') { await sendText(env, chatId, '⏳ Slow down a bit — you can send up to 10 commands per minute.'); return true; }
+  }
+  await recordUsage(env, hash, now);
+
+  let view;
+  if (dataStr === 'sc:menu') {
+    view = scorerMenuView();
+  } else if (dataStr.startsWith('sc:cat:')) {
+    view = scorerCategoryView(dataStr.slice('sc:cat:'.length));
+  } else {
+    const slug = dataStr.startsWith('sc:s:') ? dataStr.slice('sc:s:'.length) : dataStr.slice('scorers:'.length);
+    if (!SCORER_COMPS.includes(slug)) {
+      view = scorerMenuView(`Unknown competition "${esc(slug)}".`);
+    } else {
+      const leaders = await getLeaders(env, slug, now);
+      view = scorerStatsView(slug, leaders);
+    }
+  }
+
+  await showText(env, chatId, messageId, view.text, view.reply_markup);
+  return true;
 }
 
 export const MEMBER_COMMANDS = [
@@ -168,13 +273,15 @@ export async function handleMember(env, chatId, cmd, arg, isOwner, now) {
   }
 
   if (cmd === '/topscorers') {
-    const slug = resolve(arg, LEAGUES);
+    const slug = resolve(arg, SCORER_COMPS);
     if (!slug) {
-      await sendText(env, chatId, arg ? `Unknown league "${esc(arg)}". Choose one:` : '⚽ Choose a league:', { reply_markup: buttons(LEAGUES, 'scorers') });
+      const view = scorerMenuView(arg ? `Unknown competition "${esc(arg)}".` : '');
+      await sendText(env, chatId, view.text, { reply_markup: view.reply_markup });
       return;
     }
     const data = await getLeaders(env, slug, now);
-    await sendRich(env, chatId, leadersHtml(slug, data));
+    const view = scorerStatsView(slug, data);
+    await sendText(env, chatId, view.text, { reply_markup: view.reply_markup });
     return;
   }
 
