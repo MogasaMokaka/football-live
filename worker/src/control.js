@@ -1,5 +1,5 @@
 // Owner commands (/pause, /resume, /status) and the one-time first match report.
-import { handleMember, handleScorerCallback } from './commands.js';
+import { handleCallback, handleMember } from './commands.js';
 import { ALL_COMPS, compLabel, compName, fixedBot, LEAGUE_BOTS, LEAGUES, SENDERS } from './competitions.js';
 import { LEAGUE_NAMES } from './format.js';
 import { PAUSED } from './store.js';
@@ -119,15 +119,15 @@ export async function webhook(req, env, getUsage, now) {
     if (cb.from?.is_bot || cb.message?.chat?.type !== 'private') return ok();
     const chatId = cb.message.chat.id, messageId = cb.message.message_id ?? null;
     const isOwner = String(chatId) === owner && String(cb.from.id) === owner;
-    await call(env, 'general', 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
-    const dataStr = String(cb.data || '');
-    if (dataStr.startsWith('sc:') || dataStr.startsWith('scorers:')) {
-      try { await handleScorerCallback(env, chatId, messageId, dataStr, isOwner, now); } catch (e) { console.error('callback failed:', e.message); }
-      return ok();
-    }
-    const [kind, arg] = dataStr.split(':');
-    const cmd = kind === 'table' ? '/table' : null;
-    if (cmd) try { await handleMember(env, chatId, cmd, arg || '', isOwner, now); } catch (e) { console.error('callback failed:', e.message); }
+    let answered = false;
+    const answer = async (text) => {
+      if (answered) return;
+      answered = true;
+      await call(env, 'general', 'answerCallbackQuery', { callback_query_id: cb.id, ...(text ? { text } : {}) }).catch(() => {});
+    };
+    const statusFn = async () => status(env, await getUsage(), now);
+    try { await handleCallback(env, chatId, messageId, cb.data, { isOwner, now, status: statusFn, answer }); } catch (e) { console.error('callback failed:', e.message); }
+    await answer(''); // the spinner always stops, even after an error
     return ok();
   }
 
@@ -135,8 +135,9 @@ export async function webhook(req, env, getUsage, now) {
   if (!msg || msg.chat?.type !== 'private' || msg.from?.is_bot) return ok();
   const chatId = msg.chat.id, isOwner = String(chatId) === owner && String(msg.from?.id) === owner;
   const raw = (msg.text || '').trim();
-  if (!raw.startsWith('/')) return ok();
-  const parts = raw.split(/\s+/), cmd = parts[0].split('@')[0].toLowerCase(), arg = parts.slice(1).join(' ');
+  // Any non-command text opens the main menu; stickers, photos and other non-text updates are ignored.
+  if (!raw) return ok();
+  const parts = raw.split(/\s+/), cmd = raw.startsWith('/') ? parts[0].split('@')[0].toLowerCase() : '', arg = raw.startsWith('/') ? parts.slice(1).join(' ') : '';
 
   if (OWNER_CMDS.has(cmd)) {
     if (!isOwner) return ok(); // silently ignore owner commands from non-owners
@@ -157,7 +158,7 @@ export async function webhook(req, env, getUsage, now) {
     return ok();
   }
 
-  try { await handleMember(env, chatId, cmd, arg, isOwner, now); } catch (e) { console.error('member cmd failed:', e.message); }
+  try { await handleMember(env, chatId, cmd, arg, isOwner, now, async () => status(env, await getUsage(), now)); } catch (e) { console.error('member cmd failed:', e.message); }
   return ok();
 }
 

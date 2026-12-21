@@ -35,24 +35,26 @@ await test('member commands: /help visibility, /live, /next, /table, /topscorers
   const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
   const say = (chatId, text, extra = {}) => webhook(req({ message: { text, chat: { id: chatId, type: 'private' }, from: { id: chatId }, ...extra } }), env, async () => null, now);
 
-  // Member /help hides owner commands; owner /help shows them
+  // /help opens the main menu; ⚙️ Status only for the owner
+  const kb = () => tg.calls.at(-1).reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
   await say(101, '/help');
-  assert.match(tg.calls.at(-1).text, /\/live/);
-  assert.ok(!tg.calls.at(-1).text.includes('/pause'));
+  assert.match(tg.calls.at(-1).text, /Football Live/);
+  assert.ok(kb().includes('lv:all') && !kb().includes('m:st'));
   await say(42, '/help');
-  assert.match(tg.calls.at(-1).text, /\/pause/);
+  assert.ok(kb().includes('m:st'));
 
-  // Non-owner /pause silently ignored; group & bot ignored; plain text ignored
+  // Non-owner /pause silently ignored; group & bot ignored
   const before = tg.calls.length;
   await say(101, '/pause');
-  await say(101, 'hello there');
   await webhook(req({ message: { text: '/live', chat: { id: -999, type: 'supergroup' }, from: { id: 101 } } }), env, async () => null, now);
   await webhook(req({ message: { text: '/live', chat: { id: 102, type: 'private' }, from: { id: 102, is_bot: true } } }), env, async () => null, now);
   assert.equal(tg.calls.length, before);
 
-  // Unknown command
+  // Unknown command and plain text open the menu
   await say(101, '/doesnotexist');
   assert.match(tg.calls.at(-1).text, /Unknown command/);
+  await say(101, 'hello there');
+  assert.match(tg.calls.at(-1).text, /Football Live/);
 
   // /live and /next
   env.DB.raw.prepare("INSERT INTO matches (event_id, league, home, away, home_short, away_short, kickoff_utc, status, home_score, away_score, clock, updated_at) VALUES ('1','uefa.champions','Real Madrid','PSG','Real Madrid','PSG',?,'live',2,1,'67''',0)").run(now - 3600);
@@ -64,7 +66,7 @@ await test('member commands: /help visibility, /live, /next, /table, /topscorers
 
   // /table buttons + callback + 10-min cache
   await say(101, '/table');
-  assert.ok(tg.calls.at(-1).reply_markup?.inline_keyboard?.length >= 4);
+  assert.ok(kb().includes('tb:cat:top5') && kb().includes('tb:cat:uefa'));
   await webhook(req({ callback_query: { id: 'cb1', data: 'table:eng.1', from: { id: 101 }, message: { chat: { id: 101, type: 'private' } } } }), env, async () => null, now);
   assert.equal(espnTableCalls, 1);
   assert.match(tg.calls.at(-1).text, /Premier League table/);
@@ -199,7 +201,8 @@ await test('topscorers: 4-category Rich Message navigation, full names, numeric 
   assert.equal(menuCall.method, 'sendRichMessage');
   assert.match(menuCall.body.rich_message.html, /Top scorers &amp; assists/);
   const menuBtns = menuCall.body.reply_markup.inline_keyboard.flat();
-  assert.equal(menuBtns.length, 4);
+  assert.equal(menuBtns.filter((b) => b.callback_data.startsWith('sc:cat:')).length, 4);
+  assert.ok(menuBtns.some((b) => b.callback_data === 'm:menu'));
   for (const b of menuBtns) assert.ok(Buffer.byteLength(b.callback_data, 'utf8') < 64);
 
   // Level 2: tap UEFA category -> edits in place as Rich Message, has 3 comps + Categories button
@@ -213,7 +216,8 @@ await test('topscorers: 4-category Rich Message navigation, full names, numeric 
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.champions'));
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa'));
   assert.ok(catBtns.some((b) => b.callback_data === 'sc:s:uefa.europa.conf'));
-  assert.ok(catBtns.some((b) => b.callback_data === 'sc:menu' && /Categories/.test(b.text)));
+  assert.ok(catBtns.some((b) => b.callback_data === 'sc:menu' && /Back/.test(b.text)));
+  assert.ok(catBtns.some((b) => b.callback_data === 'm:menu' && /Menu/.test(b.text)));
 
   // Level 3: tap Champions League -> Rich Message bordered compact table + <details> Top assists + full names + numeric values only
   await tap('sc:s:uefa.champions');
@@ -231,7 +235,7 @@ await test('topscorers: 4-category Rich Message navigation, full names, numeric 
   assert.ok(cacheRow, 'must use leaders:v2: cache key');
   const statsBtns = statsCall.body.reply_markup.inline_keyboard.flat();
   assert.ok(statsBtns.some((b) => b.callback_data === 'sc:cat:uefa' && /Back/.test(b.text)));
-  assert.ok(statsBtns.some((b) => b.callback_data === 'sc:menu' && /Menu/.test(b.text)));
+  assert.ok(statsBtns.some((b) => b.callback_data === 'm:menu' && /Menu/.test(b.text)));
 
   // Back to category -> Back to Menu
   await tap('sc:cat:uefa');
@@ -261,7 +265,7 @@ await test('topscorers: 4-category Rich Message navigation, full names, numeric 
   const emptyCall = tgCalls.at(-1);
   assert.match(emptyCall.body.rich_message.html, /<h3>⚽ Euro 2028 Qualifying leaders<\/h3><p>No scorer stats available yet for this competition\.<\/p>/);
   assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:cat:intl'));
-  assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'sc:menu'));
+  assert.ok(emptyCall.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'm:menu'));
 
   // "message is not modified" handled gracefully without throwing
   forceNotModified = true;

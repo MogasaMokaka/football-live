@@ -32,7 +32,7 @@ const GUIDE = `<h2>⚽ Welcome to Football Live</h2>
 <li>🗓 <b>Monday</b>: weekend round-up</li>
 </ul>
 <h3>💬 Private commands</h3>
-<p>Open <b>@jaqcusgeneralbot</b> and send <code>/help</code> for live scores, upcoming kickoffs, standings tables and top scorers on demand.</p>
+<p>Open <b>@jaqcusgeneralbot</b> and send <code>/menu</code> (or just say hi). Tap the buttons for live scores with match details, upcoming kickoffs, standings tables and top scorers on demand.</p>
 <h3>⚽ League &amp; domestic cup topics ${ENGLAND} 🇪🇸 🇮🇹 🇩🇪 🇫🇷</h3>
 <p>Includes domestic cups and super cups (FA Cup, Carabao Cup, Copa del Rey, Coppa Italia, DFB-Pokal, Coupe de France and national super cups), clearly labelled inside each country's topic.</p>
 <ul>

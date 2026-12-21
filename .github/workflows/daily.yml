@@ -40,6 +40,14 @@ jobs:
           TG_TOKEN_SERIEA: ${{ secrets.TG_TOKEN_SERIEA }}
           TG_TOKEN_BUNDESLIGA: ${{ secrets.TG_TOKEN_BUNDESLIGA }}
           TG_TOKEN_LIGUE1: ${{ secrets.TG_TOKEN_LIGUE1 }}
+      # Fills the 'next 7 days' cache for the General bot's private 📅 Next screen (at most once an hour). Never fails the job.
+      - name: Refresh next-7-days fixtures
+        if: always()
+        continue-on-error: true
+        run: node actions/fixtures.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Tell the owner about a failure
         if: failure()
         run: node actions/alert.mjs

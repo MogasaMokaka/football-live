@@ -9,14 +9,14 @@ Football Live is a **100% free** Telegram live-football bot for a read-only supe
 - **3 UEFA competitions:** Champions League, Europa League, Conference League.
 - **6 international competitions:** UEFA Nations League, Euro 2028 Qualifying, CONCACAF Nations League, AFCON Qualifying, AFC Asian Cup, and International Friendlies (senior men's A teams only).
 
-Members read live updates in the group and can also message the General bot privately (`/help`, `/live`, `/next`, `/table`, `/topscorers`). Only the bots post in the group; there are no prediction picks in the group.
+Members read live updates in the group and can also message the General bot privately: `/menu` (or `/start`, `/help`, any text) opens a button menu — 🔴 Live (tap a match for its card), 📅 Next (Today / Tomorrow / Next 7 days, paged), 📊 Tables, ⚽ Top scorers, ℹ️ Help — where every tap edits the same message and every screen has ⬅️ Back + 🏠 Menu. Typed `/live`, `/next`, `/table pl`, `/topscorers laliga` still work. Only the bots post in the group; there are no prediction picks in the group.
 
 ## How It's Built
 - **Cloudflare Worker (`worker/src/`):** Live engine driven by a Durable Object alarm (not a cron trigger — the account's 5 free cron slots belong to other projects). Checks live competitions every 30 s and idle ones every 60 s. Scoreboards are fetched on every check; heavy match summaries (~430 KB) are fetched only when needed (lineups ~1 h before kickoff, after goals for assists, at HT/FT, and ~once a minute for key moments).
   - Sending uses one `Sender` Durable Object per bot (3 messages/run) with priority queues (goals before edits), rate limits, retry/recovery on Telegram outages, and message-number checks for uncertain sends.
 - **Cloudflare D1 (`football_live`):** Stores matches, `posted_events` (UNIQUE `event_key` claimed before every send/edit to prevent duplicates), `results` (also read via `GET /results` by the owner's separate prediction project), `tables`, `daily_posts`, `sent_log`, `espn_log`, `settings` (topic IDs, pause state, outage memory, `cup_verified:<slug>` flags), and `undelivered_alerts`.
 - **GitHub Actions (`.github/workflows/`):**
-  - `daily.yml` (`actions/daily.mjs`, `actions/posts.mjs`): Runs every 15 min for non-live posts — morning fixtures (A1), daily overview (A2), nightly results (A3), general day results (A4), Monday weekend round-up (A5), and daily "Who wins?" polls. Shares `format.js`, `espn.js`, `table.js`, and `telegram.js` with the Worker.
+  - `daily.yml` (`actions/daily.mjs`, `actions/posts.mjs`, `actions/fixtures.mjs`): Runs every 15 min for non-live posts — morning fixtures (A1), daily overview (A2), nightly results (A3), general day results (A4), Monday weekend round-up (A5), and daily "Who wins?" polls — and, at most hourly, refreshes the 7-day fixture cache for the private 📅 Next screen. Shares `format.js`, `espn.js`, `table.js`, and `telegram.js` with the Worker.
   - `heartbeat.yml`: Backup alert path if the Worker goes stale or leaves `undelivered_alerts` in D1.
 - **The 6 Bots & Topics:** No new bots are ever added. There are 5 league bots (Premier League, La Liga, Serie A, Bundesliga, Ligue 1) + 1 General bot (`@jaqcusgeneralbot`, which also owns the webhook and private-chat commands).
   - Each top-5 league has a main topic (KO, goals, red cards, VAR, ET, pens, HT, FT, lineups, pinned table, plus its domestic cups) and a `🎙 <League> Live` topic (key moments and live penalty kicks).
@@ -38,6 +38,8 @@ Members read live updates in the group and can also message the General bot priv
   - Domestic cup results in league night posts (`A3`) now appear in their own `🏆 <Cup>` section with scorers and the next round (or draw/pairings if ESPN has them), and **no league table** is shown on cup-only nights (on mixed nights, the league table stays above the cup section).
   - The 3 earlier wrong posts (`A3:eng.1:20261217` #1606, `A3:esp.1:20261217` #1607, `A3:fra.1:20261218` #1995) were edited in place by their own bots and logged in `sent_log`.
   - A built-in guard strips any stray table on cup-only nights and alerts the owner privately if a check fails. The first real night post for each of the 9 domestic cups sends the owner a one-time private verification copy via the General bot (`cup_verified:<slug>` in `settings`).
+
+- **Private chat menu (21 Dec 2026):** one router in `worker/src/commands.js` (callback data `m:`, `lv:`, `nx:`, `tb:`, `sc:`; old `table:`/`scorers:` buttons still work), in-place edits with quiet "not modified" handling and a fresh message when a message is too old, "⚠️ Couldn't load right now" + 🔁 Try again on ESPN/D1 failures, 30 data-loading taps/min and 10 typed commands/min per chat. The 7-day fixture list comes from `actions/fixtures.mjs` (GitHub Actions, hourly, into `cmd_cache` `week:<slug>`). Tests: `worker/test/menu.mjs`.
 
 ## Known Issues & Open Checks
 - **Sparse early-round cup summaries:** Early-round/lower-division domestic cup matches (e.g., Coupe de France R64) can have empty ESPN `keyEvents`, `commentary`, and `rosters`; scoreboard score/goals still work.
