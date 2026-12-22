@@ -29,7 +29,7 @@ export function tableHtml(rows, league) {
     const top8 = rows.slice(0, 8).map((r) => cells(zShort(r))).join('');
     const cut = rows.slice(22, 26).map((r) => cells(zShort(r))).join('');
     return `<table bordered compact>${cells(['#', 'Team', 'P', 'GD', 'Pts'], 'th')}${top8}${cells(['…', '…', '…', '…', '…'])}${cut}</table>`
-      + `<p>🟢 1–8: Round of 16 · 🟡 9–24: Playoffs · 🔴 25–36: Eliminated</p>`
+      + '<ul><li>🟢 1–8: Round of 16</li><li>🟡 9–24: Playoffs</li><li>🔴 25–36: Eliminated</li></ul>'
       + `<details><summary>Full table (${rows.length} teams)</summary><table bordered compact>${cells(['#', 'Team', 'P', 'W', 'D', 'L', 'GD', 'Pts'], 'th')}${rows.map((r) => cells(zFull(r))).join('')}</table></details>`;
   }
   return `<table bordered compact>${cells(['#', 'Team', 'P', 'GD', 'Pts'], 'th')}${rows.slice(0, 6).map((r) => cells(short(r))).join('')}${cells(['…', '…', '…', '…', '…'])}${rows.slice(-3).map((r) => cells(short(r))).join('')}</table>`

@@ -362,6 +362,7 @@ function describe(m, p, S) {
   }
   if (p.type.startsWith('VAR')) {
     // The type name is unreliable ("cancelled" also covers goals given), so only the text counts.
+    if (/^VAR Checking\b/i.test(p.text)) return null; // a check that is still going on is no decision; ESPN rewrites the line later
     const t = p.text.replace(/^VAR Decision:\s*/, '').replace(/\.$/, '');
     if (/^Goal\b/i.test(t)) { const by = p.people[0]?.name || /\(([^)]+)\)$/.exec(t)?.[1]; // Never before the goal itself has been posted.
       return by && S.goals.some((g) => !g.off && g.name === by && Math.abs(g.v - p.v) <= 300) ? `🖥 VAR: ${by}'s goal stands` : null; }
@@ -450,7 +451,7 @@ export function applySummary(m, s, now) {
       if (x.at === F.HALF + 1) x.d = "46'"; // a change made during the break
       if (wait && position(x, wait) > 0) continue;
       const twin = x.sub && lines.find((y) => y.sub === x.sub && y.d === x.d);
-      if (twin) { const one = twin.text; twin.text = (y) => `${one(y)}, ${describe(y, p, S).split(': ')[1]}`; twin.ids.push(p.id); continue; }
+      if (twin) { const one = twin.text; twin.text = (y) => [one(y), describe(y, p, S)].flat(); twin.ids.push(p.id); continue; }
       lines.push(x);
     }
     if (!closing && !held.length && !lines.some((x) => x.urgent) && now - (S.kmAt || 0) < MOMENTS_GAP) lines = [];

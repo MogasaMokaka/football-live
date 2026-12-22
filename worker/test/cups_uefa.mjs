@@ -30,11 +30,11 @@ const baseEv = (o = {}) => ({
 await test('cup labels appear on all message types, and NOT on top-5 leagues', async () => {
   const m = baseMatch({ league: 'eng.fa' });
   const ko = F.kickoff(m);
-  assert.match(ko, /🏆 FA Cup \| Arsenal vs Leeds/);
+  assert.match(ko, /^🟢 KICK-OFF: Arsenal vs Leeds\n(📍 .*\n)?🏆 FA Cup$/);
   const g = F.goal(m, { n: 1, t: 'home', name: 'Saka', d: "12'", s: [1, 0] });
-  assert.match(g, /🏆 FA Cup \| Arsenal <b>1<\/b>–0 Leeds/);
+  assert.match(g, /\nArsenal <b>1<\/b>–0 Leeds\n12' Saka\n🏆 FA Cup$/);
   const r = F.red(m, { k: '1', t: 'away', name: 'Ampadu', d: "40'", s: [1, 0] });
-  assert.match(r, /🏆 FA Cup \|/);
+  assert.match(r, /\n🏆 FA Cup$/);
   const ht = F.halfTime(m, { goals: [], ht: [1, 0] });
   assert.match(ht, /🏆 FA Cup/);
   const ft = F.fullTime(m, { goals: [], reds: [], ht: [1, 0] });
@@ -44,7 +44,7 @@ await test('cup labels appear on all message types, and NOT on top-5 leagues', a
   // Top-5 league unchanged
   const ml = baseMatch({ league: 'eng.1' });
   assert.ok(!F.kickoff(ml).includes('🏆'));
-  assert.ok(F.kickoff(ml).startsWith('🟢 KICK-OFF | Arsenal vs Leeds'));
+  assert.ok(F.kickoff(ml).startsWith('🟢 KICK-OFF: Arsenal vs Leeds'));
   // Europa vs Conference labels
   assert.match(F.kickoff(baseMatch({ league: 'uefa.europa' })), /🇪🇺 Europa League/);
   assert.match(F.kickoff(baseMatch({ league: 'uefa.europa.conf' })), /🇪🇺 Conference League/);
@@ -76,7 +76,7 @@ await test('extra time: ET start, ET HT, FT (AET) and no false HT', async () => 
   applyBoard(m, baseEv({ name: 'STATUS_FINAL_AET', state: 'post', period: 4, clock: 7200, display: 'AET', homeScore: 2, awayScore: 1 }), now + 8800);
   const { ops: ftOps } = applySummary(m, { events: [], plays: [], rosters: {}, stats: {}, shootout: [], statusName: 'STATUS_FINAL_AET' }, now + 8810);
   const ft = ftOps.find((o) => o.kind === 'fulltime');
-  assert.ok(ft && ft.text.includes('Full-time (AET)') && ft.text.includes("1–1 after 90'"));
+  assert.ok(ft && ft.text.includes('Full-time (AET)') && ft.text.includes('<li>After 90 minutes: 1–1</li>'));
   if (hasUp) {
     const sAet = readSummary(fs.readFileSync(path.join(UP, 'esp.copa_del_rey_summary_401938068.json'), 'utf8'), false);
     assert.deepEqual(sAet.ft90, [1, 1]);
@@ -109,10 +109,10 @@ await test('penalty shootout on real Copa del Rey 401938073: 7 Live kicks + FT w
   const kicks2 = k2.filter((o) => o.kind === 'pen_kick');
   assert.equal(kicks2.length, 4);
   assert.match(kicks2.at(-1).text, /Penalties: .*<b>1–3<\/b>/);
-  assert.match(kicks1[0].text, /Kick 1 —/);
+  assert.match(kicks1[0].text, /^🎯 ❌ MISSED: .*\nPenalties: .*\nKick 1\n🏆 Copa del Rey$/);
   assert.ok(!kicks1[0].text.includes('sudden death'));
-  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 5, ok: true }, [5, 4]), /Kick 5 —/);
-  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 6, ok: false }, [5, 5]), /Kick 6 · sudden death — ❌ MISSED/);
+  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 5, ok: true }, [5, 4]), /\nKick 5\n/);
+  assert.match(F.penKick(m, { t: 'home', name: 'Player', n: 6, ok: false }, [5, 5]), /❌ MISSED: [\s\S]*\nKick 6 \(sudden death\)\n/);
   const ft = k2.find((o) => o.kind === 'fulltime');
   assert.ok(ft && ft.text.includes('won 3–1 on penalties'));
   const big = k2.find((o) => o.kind === 'big' && o.text.includes('Shootout drama'));
@@ -181,11 +181,11 @@ await test('Phase 6: /results default vs ?all=1, competition field, /status bot 
   const st = await status(env, null, now);
   assert.match(st, /🏆 FA Cup: 1 upcoming/);
   assert.match(st, /Champions League: 1 upcoming/);
-  assert.match(st, /Bot load \(36h\): Premier League: 1.*Bundesliga: 1/);
+  assert.match(st, /Bot load \(matches in 36h\):\n• Premier League: 1\n[\s\S]*• Bundesliga: 1/);
 
   env.DB.raw.exec(`INSERT INTO settings VALUES ('newcode:999', '{"name":"Wrexham","code":"WRX","league":"eng.fa"}')`);
   await healthReport(env, null, now);
-  assert.match(tg.owner.at(-1), /New auto team codes \(1\): Wrexham → WRX \(eng\.fa\)/);
+  assert.match(tg.owner.at(-1), /New auto team codes \(1\):\n• Wrexham: WRX \(eng\.fa\)/);
   assert.equal(env.DB.raw.prepare("SELECT count(*) AS c FROM settings WHERE key LIKE 'newcode:%'").get().c, 0);
 
   // General board & big moments name every competition (including Champions League with trophy).

@@ -52,12 +52,16 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Tables: matches, posted_events (with Telegram message IDs), results (also read by the owner's separate prediction-model project), settings (topic IDs, pinned IDs).
 
 ### Messages
+- Layout (approved by the owner 22 December 2026): one main fact per line, the most important first, because a phone notification shows only the start. Brackets hold short extras only (points gap, last meeting date, league position, penalties or AET, aggregate, own goal, penalty, second yellow). Never join facts with " | ", " · " or " — ", never use `<br>` in a rich message: a heading, then one `<li>` or `<p>` per fact. A score stays on one line, tables stay tables, long lists stay in "Show more" blocks.
+- The rule is code: `worker/test/style_rule.mjs`. Every message any test sends goes through it, and `worker/test/style.mjs` builds all 74 message types from real matches (`messages.mjs`, `real_matches.json`). A new message type goes into `messages.mjs` too.
+- Code that reads message texts: the first line of a key-moments message is its header and a cup or UEFA match has its competition alone on line 2 (`joinMoments`, `newHeader`, `markLate`, `countMoments`); `checkCupNightPost` and `stripTable` look for the exact headings `<h4>📊 Table</h4>` and `<h4>🏆 cup</h4>`; daily.mjs looks for "still playing"; sender.js treats a text that starts with `<h3>` as rich.
 - Always name the match. Every event shows its minute, except kick-off and half-time.
 - Team names are ESPN's `shortDisplayName` everywhere (matches.home_short/away_short); short codes only if a message gets too long. Table headers are the exception: always 3-character codes, also in future tables. Codes come from `config/team_codes.json` (by ESPN team ID); rules and fallback are in `worker/src/codes.js`. New teams each season: the owner is told once, then add them to the map. `results` keeps the full names.
 - Telegram rich messages for lineups, HT, FT and daily posts. Goal alerts are ordinary messages so the notification shows everything: "⚽ GOAL! <team>", score with the scoring side bold, minute and scorer, then "🅰️ <assist>" by edit.
 - Key moments: one bold match header per message, then one line per moment starting with the minute. Icons: 🧤 save, 😮 near miss, 🥅 woodwork, 🔄 sub (⬆️ in ⬇️ out), 🟨 booking, 🚑 injury.
 - VAR ruled-out goal = reply "🚫 NO GOAL!" + original edited to strikethrough and "❌ Ruled out by VAR". Scorer corrections = edit.
 - Live topic order: older key moments, then the goal / red card, then newer ones. Anything older than what Live already shows carries ⏪.
+- A line "VAR Checking: ..." is no decision and is not posted; ESPN rewrites the same line (same ID) when the decision is made.
 - VAR decisions (penalty, no penalty, no red card, goal stands) go to the main topic too (kind `var`), with goal priority.
 - Nothing from a half is posted after that half's HT/FT message.
 - No duplicate posts ever. No prediction picks in this group.
@@ -140,7 +144,7 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - The Clock object keeps everything it remembers under `mon`; alert rules are pure logic in `watch.js`. ESPN errors are never alerted directly, only through those rules.
 - While paused, skipped edits keep their text: `/resume` sends those whose message is already in the group. New posts from the pause stay skipped.
 - `worker/src/ops.js`: the Clock starts the daily-posts workflow every 15 minutes through the GitHub API (needs the Worker secret `GH_DISPATCH_TOKEN`; without it nothing is started and GitHub's own cron is the only timer), and sends the owner a private health report at 07:30. Both run in the Clock's `extras()`, outside the match minute.
-- The guide text is in `scripts/setup_topics.js`; `node scripts/setup_topics.js guide --live` edits the pinned message.
+- The guide text is in `scripts/lib/guide.js`; `node scripts/setup_topics.js guide --live` edits the pinned message.
 - `GET /results` is a read-only feed for the owner's prediction project (header `X-Results-Token`). Default returns only the 5 top leagues (backward compatible). Each row also includes `"competition"` (human-readable name). Pass `?all=1` to include cups, UEFA, and internationals. Do not change existing field names without asking.
 
 ## Private chat menu (since 21 December 2026; `worker/src/commands.js`, tests in `worker/test/menu.mjs`)

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { errorScreen, liveMinute, loadsData, normalize, TAP_LIMIT } from '../src/commands.js';
 import { webhook } from '../src/control.js';
 import { fakeD1 } from './replay.mjs';
+import { styleGuard } from './style_rule.mjs';
 
 const test = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { console.log('FAIL', name, '\n', e.stack.slice(0, 1500)); process.exitCode = 1; } };
 const SECRET = 's3cret';
@@ -27,7 +28,7 @@ function setup({ owner = false } = {}) {
       }
     }
     const method = u.split('/').pop(), body = JSON.parse(i.body);
-    calls.push({ method, body });
+    calls.push({ method, body }); styleGuard(body.text ?? body.rich_message?.html);
     if (method === 'answerCallbackQuery') return new Response(JSON.stringify({ ok: true, result: true }));
     if (method === 'editMessageText') {
       if (mode.edit === 'notmod') return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' }));
@@ -123,7 +124,7 @@ await test('🔴 Live: grouped by competition, estimated minute, filters, refres
   seed(t.env);
   await t.say('/live');
   let h = t.html();
-  assert.match(h, /<h4>Premier League<\/h4><p>Arsenal <b>1–1<\/b> Chelsea · 45'\+<\/p><h4>🏆 Champions League<\/h4><p>Real Madrid <b>2–1<\/b> PSG · 65'<br>Bayern Munich <b>0–0<\/b> Inter · HT<\/p>/);
+  assert.match(h, /<h4>Premier League<\/h4><ul><li>Arsenal <b>1–1<\/b> Chelsea \(45'\+\)<\/li><\/ul><h4>🏆 Champions League<\/h4><ul><li>Real Madrid <b>2–1<\/b> PSG \(65'\)<\/li><li>Bayern Munich <b>0–0<\/b> Inter \(HT\)<\/li><\/ul>/);
   assert.match(h, /Updated Mon 21 Dec, 12:00 EAT/);
   assert.ok(!h.includes('Old Match'));
   assert.ok(t.datas().includes('lv:uefa.champions') && t.datas().includes('lv:eng.1') && t.datas().includes('lv:all'));
@@ -141,11 +142,11 @@ await test('🔴 Live: grouped by competition, estimated minute, filters, refres
   await t.tap('lv:m:901:uefa.champions');
   h = t.html();
   assert.match(h, /<h3>Real Madrid 2–1 PSG<\/h3><p>⏱ 65'<\/p>/);
-  assert.match(h, /⚽ <b>Real Madrid<\/b>: Vinícius Júnior 12', Mbappé 55'/);
-  assert.match(h, /⚽ <b>PSG<\/b>: Dembélé &lt;x&gt; \(pen\) 30'/);
+  assert.match(h, /<li>⚽ 12' <b>Real Madrid<\/b>: Vinícius Júnior<\/li>.*<li>⚽ 55' <b>Real Madrid<\/b>: Mbappé<\/li>/);
+  assert.match(h, /<li>⚽ 30' <b>PSG<\/b>: Dembélé &lt;x&gt; \(penalty\)<\/li>/);
   assert.ok(!h.includes('Ruled Out'), 'ruled-out goals are hidden');
-  assert.match(h, /🟥 Marquinhos \(PSG\) 50'/);
-  assert.match(h, /🏆 Champions League<br>🏟 Santiago Bernabéu/);
+  assert.match(h, /<li>🟥 50' <b>PSG<\/b>: Marquinhos<\/li>/);
+  assert.match(h, /<li>🏆 Champions League<\/li><li>📍 Santiago Bernabéu<\/li>/);
   assert.deepEqual(t.datas(), ['lv:m:901:uefa.champions', 'lv:uefa.champions', 'm:menu']);
   assert.ok(t.buttons()[0].text.includes('Refresh'));
   // Unknown match
@@ -176,9 +177,9 @@ await test('📅 Next: today/tomorrow/7 days tabs, paging 10 per page, filter, E
   seed(t.env);
   await t.say('/next');
   let h = t.html();
-  assert.match(h, /📅 Next · Today/);
-  assert.match(h, /<h4>Mon 21 Dec<\/h4><p>13:00 · <b>Home 0 vs Away 0<\/b> · Premier League/);
-  assert.match(h, /12 kickoffs · page 1 of 2/);
+  assert.match(h, /📅 Next: Today/);
+  assert.match(h, /<h4>Mon 21 Dec<\/h4><p><b>Home 0 vs Away 0<\/b><\/p><ul><li>🕒 13:00<\/li><li>Premier League<\/li>/);
+  assert.match(h, /12 kickoffs \(page 1 of 2\)/);
   assert.equal((h.match(/ vs /g) || []).length, 10);
   assert.ok(t.buttons().some((b) => b.text === '• Today'));
   assert.ok(t.datas().includes('nx:t:all:1'));
@@ -195,7 +196,7 @@ await test('📅 Next: today/tomorrow/7 days tabs, paging 10 per page, filter, E
   assert.match(h, /Tue 22 Dec[\s\S]*Casa 0 vs Fuera 0/);
   assert.ok(!h.includes('Home 0'));
   await t.tap('nx:w:all:0');
-  assert.match(t.html(), /19 kickoffs · page 1 of 2/);
+  assert.match(t.html(), /19 kickoffs \(page 1 of 2\)/);
   assert.ok(!t.html().includes('Too Far'));
   await t.tap('nx:w:eng.fa:0');
   h = t.html();
@@ -376,11 +377,11 @@ await test('📅 Next: week cache from GitHub Actions is merged; known/live matc
   await t.tap('nx:w:all:2');
   h = t.html();
   assert.match(h, /page 3 of 3/);
-  assert.match(h, /<b>Leeds vs Aston Villa<\/b> · Premier League/);
+  assert.match(h, /<b>Leeds vs Aston Villa<\/b><\/p><ul><li>🕒 12:00<\/li><li>Premier League/);
   assert.ok(!h.includes('Expired') && !h.includes('Gone'));
   await t.tap('nx:m:all:0');
   h = t.html();
-  assert.match(h, /<b>Inter vs Lazio<\/b> · 🏆 Supercoppa/);
+  assert.match(h, /<b>Inter vs Lazio<\/b><\/p><ul><li>🕒 \d\d:\d\d<\/li><li>🏆 Supercoppa/);
   assert.ok(t.datas().includes('nx:m:ita.super_cup:0'));
   await t.tap('nx:w:all:0');
   assert.ok(!t.html().includes('Arsenal vs Chelsea'), 'a live match is never listed as upcoming');

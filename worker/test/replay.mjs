@@ -7,7 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { runLeague, runSummary } from '../src/core.js';
 import { flush } from '../src/sender.js';
 import { firstReport } from '../src/control.js';
-import { order } from '../src/format.js';
+import { momentLines, order } from '../src/format.js';
+import { styleGuard } from './style_rule.mjs';
 import { watch } from '../src/watch.js';
 
 const DIR = path.join(import.meta.dirname, '..', '..', 'data', 'samples');
@@ -31,7 +32,7 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
   const t = { shown: new Map(), calls: [], refused: 0, owner: [], id: 100 };
   t.handle = (url, body) => {
     const method = url.split('/').pop(), bot = url.split('/bot')[1].split('/')[0], now = clock();
-    if (body.chat_id === 'OWNER' && method !== 'forwardMessage') { t.owner.push(body.text); return { ok: true, result: { message_id: 1 } }; }
+    if (body.chat_id === 'OWNER' && method !== 'forwardMessage') { t.owner.push(body.text); styleGuard(body.text); return { ok: true, result: { message_id: 1 } }; }
     if (method === 'forwardMessage') { // the existence check: a bot sees only its own messages
       const bad = refuse(method, body, t), m = t.shown.get(body.message_id);
       return bad || (m && (m.bot === undefined || m.bot === bot) ? { ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" } : { ok: false, error_code: 400, description: 'Bad Request: message to forward not found' });
@@ -40,7 +41,7 @@ export function fakeTelegram(clock, { refuse = () => null } = {}) {
     if (bad) { t.refused++; return bad; }
     if (method === 'answerCallbackQuery') { t.calls.push({ bot, now, method, ...body }); return { ok: true, result: true }; }
     if (method === 'pinChatMessage') { t.calls.push({ bot, now, method, ...body }); return t.shown.has(body.message_id) ? { ok: true, result: true } : { ok: false, error_code: 400, description: 'Bad Request: message to pin not found' }; }
-    const text = body.text ?? body.rich_message.html;
+    const text = body.text ?? body.rich_message.html; styleGuard(text);
     t.calls.push({ bot, now, method, text, ...body });
     if (method === 'editMessageText') {
       if (!t.shown.has(body.message_id)) return { ok: false, error_code: 400, description: 'Bad Request: message to edit not found' };
@@ -133,7 +134,8 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
   }
   console.log = log; console.error = err;
   const all = (q) => env.DB.raw.prepare(q).all();
-  const sent = all('SELECT * FROM sent_log ORDER BY id');
+  const sent = all('SELECT * FROM sent_log ORDER BY id'), log2 = all('SELECT * FROM dry_run_log ORDER BY id');
+  for (const x of [...sent, ...log2]) styleGuard(x.text);
   return { alerts, marks, counts, errors, idleEspn, telegram, full, env, log: all('SELECT * FROM dry_run_log ORDER BY id'), match: all('SELECT * FROM matches')[0], result: all('SELECT * FROM results')[0], sent, posted: all('SELECT * FROM posted_events') };
 }
 
@@ -160,7 +162,7 @@ export function orderProblems(messages) {
     if (text.includes('⏸ Half-time')) ht = true;
     if (text.includes('🏁 Full-time')) ft = true;
     if (!text.includes('🎙')) continue;
-    const mins = text.split('\n').slice(1).map((l) => order({ d: l }));
+    const mins = momentLines(text).map((l) => order({ d: l }));
     if (!mins.length || text.split('🎙').length !== 2) bad.push('key moments without one header');
     if (ft) bad.push('key moments after full-time');
     if (ht && mins.some((x) => x <= 4598)) bad.push('first-half moments after half-time');

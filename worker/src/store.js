@@ -149,7 +149,7 @@ export async function flushUndelivered(env, now = Math.floor(Date.now() / 1000))
   let rows;
   try { rows = (await env.DB.prepare('SELECT id, at, text FROM undelivered_alerts ORDER BY id LIMIT 20').all()).results; } catch { return 0; }
   if (!rows.length) return 0;
-  const body = `📬 Missed alerts (${rows.length}):\n` + rows.map((r) => `• [${hhmm(r.at)}] ${r.text.replace(/\s+/g, ' ').slice(0, 180)}`).join('\n');
+  const body = `📬 Missed alerts (${rows.length}):\n` + rows.map((r) => `• [${hhmm(r.at)}] ${r.text.trim().replace(/\n+• /g, '\n– ').replace(/\n{2,}/g, '\n').slice(0, 180)}`).join('\n');
   const res = await tellOwner(env, body.slice(0, 4000));
   if (!res.ok) return 0;
   await env.DB.prepare(`DELETE FROM undelivered_alerts WHERE id IN (${rows.map(() => '?').join(',')})`).bind(...rows.map((r) => r.id)).run();

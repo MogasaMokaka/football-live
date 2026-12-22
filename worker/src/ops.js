@@ -43,8 +43,8 @@ export async function healthReport(rawEnv, usage, now) {
   const lines = [...LEAGUES, 'general'].map((l) => {
     const s = sent.results.find((x) => x.league === l), d = daily.results.find((x) => x.league === l), br = restOf(l);
     const mc = l === 'general' ? 0 : games.results.filter((g) => (g.bot || fixedBot(g.league)) === l).length;
-    const extra = [...(mc ? [`${mc} match${mc === 1 ? '' : 'es'}`] : []), ...(br ? [br] : [])];
-    return `• ${LEAGUE_NAMES[l] || 'General'}: ${n((s?.posts || 0) + (d?.posts || 0))} new, ${n(s?.edits)} edits${extra.length ? ` (${extra.join(', ')})` : ''}`;
+    const extra = [`${n(s?.edits)} edits`, ...(mc ? [`${mc} match${mc === 1 ? '' : 'es'}`] : []), ...(br ? [br] : [])];
+    return `• ${LEAGUE_NAMES[l] || 'General'}: ${n((s?.posts || 0) + (d?.posts || 0))} new (${extra.join(', ')})`;
   });
   // Delay: from the time ESPN gives the goal or red card to our message. Impossible values are ESPN's own mistakes.
   const at = new Map(posts.results.map((p) => [p.key, p.at])), delays = [];
@@ -53,27 +53,27 @@ export async function healthReport(rawEnv, usage, now) {
     for (const x of JSON.parse(g.reds || '[]')) if (x.w) delays.push([at.get(`${g.event_id}:red:${x.k}`) - x.w, `${g.home} v ${g.away}, ${x.d}`]);
   }
   const good = delays.filter(([s]) => s >= 0 && s < 1800).sort((a, b) => b[0] - a[0]);
-  const delay = good.length ? `average ${span(good.reduce((a, [s]) => a + s, 0) / good.length)} over ${good.length}, slowest ${span(good[0][0])} (${good[0][1]})` : 'nothing to measure';
-  let runs = 'not available without GH_DISPATCH_TOKEN', expiry = [];
+  const delay = good.length ? [`• Average: ${span(good.reduce((a, [s]) => a + s, 0) / good.length)} (${good.length} measured)`, `• Slowest: ${span(good[0][0])} (${good[0][1]})`] : ['• nothing to measure'];
+  let runs = ['• not available without GH_DISPATCH_TOKEN'], expiry = [];
   if (env.GH_DISPATCH_TOKEN) {
     const count = async (status) => { const r = await github(env, `/runs?per_page=1&status=${status}&created=${encodeURIComponent(`${iso(from)}..${iso(to - 1)}`)}`); return { total: r.status === 200 ? JSON.parse(r.text).total_count : null, expires: r.expires }; };
     const [ok, bad] = [await count('success'), await count('failure')];
-    runs = ok.total === null || bad.total === null ? 'GitHub could not be read' : `${n(ok.total)} OK, ${n(bad.total)} failed`;
+    runs = ok.total === null || bad.total === null ? ['• GitHub could not be read'] : [`• OK: ${n(ok.total)}`, `• Failed: ${n(bad.total)}`];
     const days = ok.expires ? Math.floor((Date.parse(ok.expires.replace(' UTC', 'Z').replace(' ', 'T')) / 1000 - now) / 86400) : 999;
-    if (days <= 14) expiry = [`🔑 The GitHub token expires in ${days} days. Please make a new one.`];
+    if (days <= 14) expiry = [`🔑 The GitHub token expires in ${days} days`, 'Please make a new one.'];
   }
-  const codeItems = newCodes.results.map((r) => { try { const v = JSON.parse(r.value); return `${v.name} → ${v.code} (${v.league})`; } catch { return null; } }).filter(Boolean);
-  const codeBlock = codeItems.length ? ['', `🆕 New auto team codes (${codeItems.length}): ${codeItems.slice(0, 20).join(', ')}${codeItems.length > 20 ? `, +${codeItems.length - 20} more` : ''}`] : [];
-  const u = usage || {}, peak = (k) => (u.peak?.[k] ? `, busiest hour ${hour(u.peak[k].h)} with ${n(u.peak[k].c)}` : '');
+  const codeItems = newCodes.results.map((r) => { try { const v = JSON.parse(r.value); return `• ${v.name}: ${v.code} (${v.league})`; } catch { return null; } }).filter(Boolean);
+  const codeBlock = codeItems.length ? ['', `🆕 New auto team codes (${codeItems.length}):`, ...codeItems.slice(0, 20), ...(codeItems.length > 20 ? [`• and ${codeItems.length - 20} more`] : [])] : [];
+  const u = usage || {}, peak = (k) => (u.peak?.[k] ? [`• Busiest hour: ${hour(u.peak[k].h)} (${n(u.peak[k].c)})`] : []);
   const r = await safeTellOwner(env, 'health', [
-    `🩺 Health report · ${kickoffDay(from + 43200)}`, '(03:00 to 03:00, Dar es Salaam)', '',
+    '🩺 Health report', kickoffDay(from + 43200), '(03:00 to 03:00, Dar es Salaam)', '',
     'Messages:', ...lines, '',
-    ...(errors.results.length ? ['⚠️ Errors:', ...errors.results.map((e) => `• ${e.league} ×${e.count}: ${e.text.slice(0, 140)}`)] : ['✅ Errors: none']),
-    usage ? `${u.cpu || u.cut ? '⚠️' : '✅'} CPU limit: ${u.cpu ? `${u.cpu} run(s) stopped` : 'no run stopped'}${u.cut ? `, ${u.cut} sending run(s) cut off for an unknown reason` : ''}` : 'CPU limit: no data for this day',
-    usage ? `D1 reads: ${n(u.r)} (${share(u.r, 5e6)} of the free limit)${peak('r')}` : 'D1: no data for this day',
-    ...(usage ? [`D1 writes: ${n(u.w)} (${share(u.w, 1e5)})${peak('w')}`] : []),
-    `Delay of goals and red cards: ${delay}`,
-    `GitHub runs: ${runs}`, ...expiry, ...codeBlock,
+    ...(errors.results.length ? ['⚠️ Errors:', ...errors.results.map((e) => `• ${e.league}: ${e.text.slice(0, 140)} (${e.count}×)`)] : ['✅ Errors: none']),
+    usage ? `${u.cpu ? '⚠️' : '✅'} CPU limit: ${u.cpu ? `${u.cpu} run(s) stopped` : 'no run stopped'}` : 'CPU limit: no data for this day',
+    ...(u.cut ? [`⚠️ Sending: ${u.cut} run(s) cut off for an unknown reason`] : []),
+    '', ...(usage ? [`D1 reads: ${n(u.r)} (${share(u.r, 5e6)} of the free limit)`, ...peak('r'), `D1 writes: ${n(u.w)} (${share(u.w, 1e5)} of the free limit)`, ...peak('w')] : ['D1: no data for this day']),
+    '', 'Delay of goals and red cards:', ...delay,
+    '', 'GitHub runs:', ...runs, ...expiry, ...codeBlock,
   ].join('\n'), now);
   if ((r.ok || r.unknown) && newCodes.results.length) {
     await env.DB.prepare(`DELETE FROM settings WHERE key IN (${newCodes.results.map(() => '?').join(',')})`).bind(...newCodes.results.map((x) => x.key)).run();
@@ -102,7 +102,7 @@ export async function buildWeeklyText(env, now) {
   const botLines = [...LEAGUES, 'general'].map((l) => {
     const s = sent.results.find((x) => x.league === l), d = daily.results.find((x) => x.league === l);
     const mc = l === 'general' ? 0 : games.results.filter((g) => (g.bot || fixedBot(g.league)) === l).length;
-    return `• ${LEAGUE_NAMES[l] || 'General'}: ${n((s?.posts || 0) + (d?.posts || 0))} new, ${n(s?.edits)} edits${mc ? ` (${mc} match${mc === 1 ? '' : 'es'})` : ''}`;
+    return `• ${LEAGUE_NAMES[l] || 'General'}: ${n((s?.posts || 0) + (d?.posts || 0))} new (${n(s?.edits)} edits${mc ? `, ${mc} match${mc === 1 ? '' : 'es'}` : ''})`;
   });
 
   const at = new Map(posts.results.map((p) => [p.key, p.at])), delays = [];
@@ -113,7 +113,7 @@ export async function buildWeeklyText(env, now) {
   const avg = good.length ? good.reduce((a, [s]) => a + s, 0) / good.length : null;
   const med = good.length ? good[Math.floor(good.length / 2)][0] : null;
   const slow = good.length ? good.at(-1) : null;
-  const delayLine = good.length ? `avg ${span(avg)}, median ${span(med)}, slowest ${span(slow[0])} (${slow[1]}) over ${good.length}` : 'nothing to measure';
+  const delayLines = good.length ? [`• Average: ${span(avg)} (${good.length} measured)`, `• Median: ${span(med)}`, `• Slowest: ${span(slow[0])} (${slow[1]})`] : ['• nothing to measure'];
 
   const st = sends.results[0] || {};
   const rec = Number(st.rec || 0), fail = Number(st.fail || 0), unk = Number(st.unk || 0);
@@ -123,19 +123,19 @@ export async function buildWeeklyText(env, now) {
   const cpu = uRows.reduce((a, x) => a + (x.cpu || 0), 0);
   const cut = uRows.reduce((a, x) => a + (x.cut || 0), 0);
 
-  let ghLine = 'not available without GH_DISPATCH_TOKEN', ghFail = 0;
+  let ghLines = ['• not available without GH_DISPATCH_TOKEN'], ghFail = 0;
   if (env.GH_DISPATCH_TOKEN) {
     const count = async (status) => { const r = await github(env, `/runs?per_page=1&status=${status}&created=${encodeURIComponent(`${iso(from)}..${iso(to - 1)}`)}`); return r.status === 200 ? JSON.parse(r.text).total_count : null; };
     const [okC, badC] = [await count('success'), await count('failure')];
     ghFail = badC || 0;
-    ghLine = okC === null || badC === null ? 'GitHub could not be read' : `${n(okC)} OK, ${n(badC)} failed`;
+    ghLines = okC === null || badC === null ? ['• GitHub could not be read'] : [`• OK: ${n(okC)}`, `• Failed: ${n(badC)}`];
   }
 
   let pollVotes = 0, pollClosed = 0;
   for (const p of polls.results) {
     try { const m = JSON.parse(p.text || '{}'); if (m.closed) pollClosed++; pollVotes += Number(m.total || 0); } catch { /* ignore */ }
   }
-  const pollLine = polls.results.length ? `${polls.results.length} posted, ${pollClosed} closed, ${n(pollVotes)} total vote${pollVotes === 1 ? '' : 's'}` : 'none';
+  const pollLines = polls.results.length ? [`• Posted: ${polls.results.length} (${pollClosed} closed)`, `• Votes: ${n(pollVotes)}`] : ['• none'];
 
   const issues = [];
   if (cpu) issues.push(`${cpu} CPU stop(s)`);
@@ -145,20 +145,20 @@ export async function buildWeeklyText(env, now) {
   if (errors.results.length) issues.push(`${errors.results.length} alert type(s)`);
   if (ghFail) issues.push(`${ghFail} failed GitHub run(s)`);
   if (maxW && maxW.writes >= 50000) issues.push(`D1 writes hit ${share(maxW.writes, 1e5)}`);
-  const verdict = issues.length ? `⚠️ Check: ${issues.join(', ')}` : '✅ All healthy';
+  const verdict = issues.length ? ['⚠️ Check:', ...issues.map((x) => `• ${x}`)] : ['✅ All healthy'];
 
   return [
-    `📊 Weekly summary · ${kickoffDay(from + 43200)} – ${kickoffDay(to - 43200)}`,
-    verdict, '',
-    'Messages & match load:', ...botLines, '',
-    `Goal delay: ${delayLine}`,
-    `Delivery: ${n(rec)} recovered late, ${n(fail)} failed, ${n(unk)} unknown`,
-    errors.results.length ? `Alerts fired: ${errors.results.map((e) => `${e.league} ×${e.count}`).join(', ')}` : 'Alerts fired: none',
-    `CPU limit: ${cpu} stopped, ${cut} sender runs cut off`,
-    uRows.length ? `D1 peak/day: ${n(maxR.reads)} reads (${share(maxR.reads, 5e6)}, ${maxR.day.slice(5)}), ${n(maxW.writes)} writes (${share(maxW.writes, 1e5)}, ${maxW.day.slice(5)})` : 'D1 peak/day: no daily snapshots yet',
-    `GitHub runs: ${ghLine}`,
-    `Private commands: ${n(cmdWeek.results[0]?.c)} commands by ${n(usersWeek.results[0]?.c)} active user(s) (${n(usersAll.results[0]?.c)} total)`,
-    `Polls: ${pollLine}`,
+    '📊 Weekly summary', `${kickoffDay(from + 43200)} – ${kickoffDay(to - 43200)}`,
+    ...verdict, '',
+    'Messages and match load:', ...botLines, '',
+    'Goal delay:', ...delayLines, '',
+    'Delivery:', `• Recovered late: ${n(rec)}`, `• Failed: ${n(fail)}`, `• Unknown: ${n(unk)}`, '',
+    ...(errors.results.length ? ['Alerts fired:', ...errors.results.map((e) => `• ${e.league}: ${e.count}×`)] : ['Alerts fired: none']), '',
+    'CPU limit:', `• Runs stopped: ${cpu}`, `• Sender runs cut off: ${cut}`, '',
+    ...(uRows.length ? ['D1 busiest day:', `• Reads: ${n(maxR.reads)} (${share(maxR.reads, 5e6)}, ${maxR.day.slice(5)})`, `• Writes: ${n(maxW.writes)} (${share(maxW.writes, 1e5)}, ${maxW.day.slice(5)})`] : ['D1 busiest day: no daily snapshots yet']), '',
+    'GitHub runs:', ...ghLines, '',
+    'Private commands:', `• Commands: ${n(cmdWeek.results[0]?.c)}`, `• Active users: ${n(usersWeek.results[0]?.c)} (${n(usersAll.results[0]?.c)} in total)`, '',
+    'Polls:', ...pollLines,
   ].join('\n');
 }
 

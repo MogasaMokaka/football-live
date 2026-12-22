@@ -130,7 +130,7 @@ await test('VAR card upgrade is part of the red card message, not a separate lat
   const r = await replay('esp.1', '401882785', { live: true });
   const red = liveShown(r).filter((x) => x.text.includes('RED CARD'));
   assert.equal(red.length, 1);
-  assert.match(red[0].text, /33' Aurélien Tchouaméni \(Real Madrid\)\n🖥 Upgraded to red after a VAR review/);
+  assert.match(red[0].text, /^🟥 RED CARD! Real Madrid\n33' Aurélien Tchouaméni\nAthletic 0–0 Real Madrid\n🖥 Upgraded to red after a VAR review/);
   assert.ok(!liveShown(r).some((x) => /card upgraded/.test(x.text)));
 });
 await test('goal message: team, bold score, scorer, assist line added by edit', async () => {
@@ -138,7 +138,7 @@ await test('goal message: team, bold score, scorer, assist line added by edit', 
   const first = "<b>⚽ GOAL! Athletic</b>\nAthletic <b>1</b>–0 Real Madrid\n51' Aymeric Laporte";
   assert.equal(dry(r, 'goal')[0].text, first);
   assert.equal(dry(r, 'goal_edit')[0].text, first + ' (header)\n🅰️ Álex Berenguer');
-  assert.equal(dry(r, 'kickoff')[0].text, '🟢 KICK-OFF | Athletic vs Real Madrid · San Mamés');
+  assert.equal(dry(r, 'kickoff')[0].text, '🟢 KICK-OFF: Athletic vs Real Madrid\n📍 San Mamés');
 });
 await test('idle league: says when it is next needed, and is needed again in time for the line-ups', async () => {
   const env = { DB: fakeD1(), DRY_RUN: 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };

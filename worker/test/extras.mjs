@@ -121,15 +121,15 @@ await test('weekly summary: healthy vs issues verdict, metrics, polls, commands'
   env.DB.raw.prepare("INSERT INTO daily_posts (post_key, bot, message_id, posted_at, text) VALUES ('poll:20261219','general',99,?,?)").run(prev, JSON.stringify({ closed: true, total: 42 }));
   const okText = await buildWeeklyText(env, now);
   assert.match(okText, /✅ All healthy/);
-  assert.match(okText, /avg 80 s, median 80 s/);
-  assert.match(okText, /120,000 reads.*18,000 writes/);
-  assert.match(okText, /5 commands by 1 active user/);
-  assert.match(okText, /1 posted, 1 closed, 42 total votes/);
+  assert.match(okText, /• Average: 80 s \(1 measured\)\n• Median: 80 s/);
+  assert.match(okText, /• Reads: 120,000 .*\n• Writes: 18,000 /);
+  assert.match(okText, /• Commands: 5\n• Active users: 1 /);
+  assert.match(okText, /• Posted: 1 \(1 closed\)\n• Votes: 42/);
 
   // Add a CPU stop and alert -> verdict warns
   env.DB.raw.exec("UPDATE daily_usage SET cpu=2 WHERE day='2026-12-19'; INSERT INTO errors VALUES ('eng.1:boom','eng.1','boom',1,1,9999999999,1,1)");
   const badText = await buildWeeklyText(env, now);
-  assert.match(badText, /⚠️ Check: 2 CPU stop\(s\)/);
+  assert.match(badText, /⚠️ Check:\n• 2 CPU stop\(s\)/);
 });
 
 await test('backup alert path: failed tellOwner recorded, flushed in one combined message on recovery', async () => {

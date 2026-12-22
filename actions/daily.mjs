@@ -263,7 +263,7 @@ for (const p of wanted) {
       if (!cupGuard.ok) {
         const hasLeague = made.cupCheck.games.some((g) => g.league === made.cupCheck.league && g.state === 'post' && !/POSTPONED|CANCEL/.test(g.name));
         if (!hasLeague) html = stripTable(html);
-        const msg = `⚠️ Cup night-post guard (${p.key}): ${cupGuard.issues.join('; ')}`;
+        const msg = `⚠️ Cup night-post guard (${p.key}):\n${cupGuard.issues.map((x) => `• ${x}`).join('\n')}`;
         console.warn(msg);
         if (!print) await tellOwner(env, msg).catch(() => {});
       }
@@ -285,9 +285,9 @@ for (const p of wanted) {
             const [seen] = sql(`INSERT INTO settings (key, value) VALUES ('${vk}', '${key}') ON CONFLICT (key) DO NOTHING RETURNING key`);
             if (!seen.length) continue;
             const head = cupGuard?.ok
-              ? `✅ First ${compName(cupSlug)} night post in the new format`
-              : `⚠️ First ${compName(cupSlug)} night post — ${cupGuard.issues.join('; ')}`;
-            await call(env, 'general', 'sendRichMessage', { chat_id: env.TG_OWNER_CHAT_ID, rich_message: { html: `<p><b>${head}</b></p>${html}` } });
+              ? `<p><b>✅ First ${compName(cupSlug)} night post in the new format</b></p>`
+              : `<p><b>⚠️ First ${compName(cupSlug)} night post</b></p><ul>${cupGuard.issues.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+            await call(env, 'general', 'sendRichMessage', { chat_id: env.TG_OWNER_CHAT_ID, rich_message: { html: `${head}${html}` } });
           } catch (e) { console.error(`${vk}: ${e.message}`); }
         }
       }
@@ -312,7 +312,7 @@ if (!only && !print) {
       const stopped = await call(env, 'general', 'stopPoll', { chat_id, message_id: row.message_id });
       if (!stopped.ok && !/poll has already been closed/i.test(stopped.error || '')) throw new Error(`stopPoll ${row.post_key}: ${stopped.error}`);
       const offGame = /POSTPONED|CANCEL|ABANDONED/.test(g.name || '');
-      const res = offGame ? { text: '⚠️ Match not played — poll closed.', winIndex: null, total: Number(stopped.result?.total_voter_count || 0), pct: null } : pollResultText(meta, g.homeScore, g.awayScore, stopped.result);
+      const res = offGame ? { text: '⚠️ Match not played\nThe poll is closed.', winIndex: null, total: Number(stopped.result?.total_voter_count || 0), pct: null } : pollResultText(meta, g.homeScore, g.awayScore, stopped.result);
       await call(env, 'general', 'sendMessage', { chat_id, text: res.text, reply_parameters: { message_id: row.message_id, allow_sending_without_reply: true } });
       keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
       console.log(`${row.post_key}: closed (${res.text})`);

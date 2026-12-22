@@ -26,8 +26,8 @@ export const resume = (env, now = Math.floor(Date.now() / 1000)) => env.DB.batch
   setPaused(env, '0'),
 ]);
 
-const usageLine = (u) => `D1 today (UTC day, counted by the bot): ${n(u?.r)} of 5,000,000 reads, ${n(u?.w)} of 100,000 writes`;
-const errorLines = (rows) => (rows.length ? ['Errors:', ...rows.map((e) => `• ${eat(e.last_at)} ${e.league} ×${e.count}: ${e.text.slice(0, 150)}`)] : ['Errors: none']);
+const usageLines = (u) => ['D1 today (UTC day, counted by the bot):', `• ${n(u?.r)} of 5,000,000 reads`, `• ${n(u?.w)} of 100,000 writes`];
+const errorLines = (rows) => (rows.length ? ['Errors:', ...rows.map((e) => `• ${e.league}: ${e.text.slice(0, 150)} (${e.count}×, last at ${eat(e.last_at)})`)] : ['Errors: none']);
 
 export const restText = (d) => d && (d === 'none' ? 'on a break' : `on a break until ${Number(d.slice(6))} ${new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-01T12:00Z`).toLocaleString('en-GB', { month: 'short' })}`);
 export async function status(env, usage, now) {
@@ -45,31 +45,33 @@ export async function status(env, usage, now) {
   const next = games.results.find((m) => m.status === 'pre' && m.kickoff_utc > now);
   const count = Object.fromEntries(sent.results.map((r) => [r.action, r.c]));
   const extraComps = ALL_COMPS.filter((l) => !LEAGUES.includes(l));
-  const extraLines = extraComps.map((l) => {
+  const extraLines = extraComps.flatMap((l) => {
     const live = on.filter((m) => m.league === l);
     const up = games.results.filter((m) => m.league === l && m.status === 'pre');
-    if (!live.length && !up.length) return null;
     const label = compLabel(l) || compName(l);
-    return `• ${label}: ${live.length ? `${live.length} live` : ''}${live.length && up.length ? ', ' : ''}${up.length ? `${up.length} upcoming` : ''}`;
-  }).filter(Boolean);
+    return [...(live.length ? [`• ${label}: ${live.length} live`] : []), ...(up.length ? [`• ${label}: ${up.length} upcoming`] : [])];
+  });
   const botLoad = LEAGUE_BOTS.map((b) => {
     const c = games.results.filter((m) => (m.bot || fixedBot(m.league)) === b).length;
-    return `${LEAGUE_NAMES[b]}: ${c}`;
+    return `• ${LEAGUE_NAMES[b]}: ${c}`;
   });
-  const nextTag = next && !LEAGUES.includes(next.league) ? ` [${compLabel(next.league) || compName(next.league)}]` : '';
+  const nextTag = next && !LEAGUES.includes(next.league) ? [`• ${compLabel(next.league) || compName(next.league)}`] : [];
   return [
     isDry(env) ? '🧪 DRY RUN: nothing is sent to the group' : paused.results[0].p ? '⏸ PAUSED: nothing is sent to the group' : '✅ LIVE',
     ...(isDry(env) && paused.results[0].p ? ['⏸ Also paused'] : []),
     '', 'Live matches:',
-    ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`).join('; ') || restText(rests.results.find((r) => r.key === `rest:${l}`)?.value) || 'none'}`),
+    ...LEAGUES.flatMap((l) => {
+      const games = on.filter((m) => m.league === l).map((m) => `${m.home} ${m.home_score}–${m.away_score} ${m.away}${m.status === 'ht' ? ' (HT)' : ''}`);
+      return (games.length ? games : [restText(rests.results.find((r) => r.key === `rest:${l}`)?.value) || 'none']).map((x) => `• ${LEAGUE_NAMES[l]}: ${x}`);
+    }),
     ...(extraLines.length ? ['Cups / UEFA / Internationals:', ...extraLines] : [`Cups / UEFA / Internationals: none in next 36h (${extraComps.length} tracked)`]),
-    next ? `Next kickoff: ${next.home} v ${next.away}${nextTag}, ${eat(next.kickoff_utc, DAY_HM)}` : 'No kickoff in the next 36 hours',
-    `Bot load (36h): ${botLoad.join(', ')}`,
+    ...(next ? [`Next kickoff: ${next.home} v ${next.away}`, `• 🕒 ${eat(next.kickoff_utc, DAY_HM)}`, ...nextTag] : ['No kickoff in the next 36 hours']),
+    'Bot load (matches in 36h):', ...botLoad,
     `Private chat users: ${n(users.results[0]?.c)}`,
-    '', `Sent today: ${n((count.post || 0) + (count.reply || 0))} messages and ${n(count.edit)} edits. Waiting: ${waiting.results[0].c}`,
+    '', 'Sent today:', `• ${n((count.post || 0) + (count.reply || 0))} messages`, `• ${n(count.edit)} edits`, `Waiting: ${waiting.results[0].c}`,
     '', ...(usage?.every ? [`Checking scores every ${usage.every} seconds${usage.every < 60 ? ' (a match is live)' : ''}`] : []), 'Last ESPN fetch:',
     ...LEAGUES.map((l) => `• ${LEAGUE_NAMES[l]}: ${usage?.espn?.[l] ? eat(usage.espn[l], DAY_HM) : 'none yet'}`),
-    '', usageLine(usage), '', ...errorLines(errors.results),
+    '', ...usageLines(usage), '', ...errorLines(errors.results),
   ].join('\n');
 }
 
@@ -88,10 +90,10 @@ export async function firstReport(env, eventId, usage, now) {
   const r = await tellOwner(env, [
     '📋 First match report', m.status === 'off' ? `${m.home} v ${m.away} was not played.` : `${m.home} ${m.home_score}–${m.away_score} ${m.away}`,
     '', `Sent: ${kinds.results.reduce((a, k) => a + k.c, 0)} (both topics, edits included)`, ...kinds.results.map((k) => `• ${k.kind.replace('_', ' ')}: ${k.c}`),
-    bad.results.length ? `Not sent: ${bad.results.map((b) => `${b.c} ${b.status}`).join(', ')}` : 'Not sent: none',
+    ...(bad.results.length ? ['Not sent:', ...bad.results.map((b) => `• ${b.status}: ${b.c}`)] : ['Not sent: none']),
     '', ...errorLines(errors.results),
-    '', `CPU: ${stopped ? `${stopped} run(s) stopped at the limit` : 'no run was stopped at the limit'}. The exact maximum can only be read from outside the Worker.`,
-    usageLine(usage),
+    '', `CPU: ${stopped ? `${stopped} run(s) stopped at the limit` : 'no run was stopped at the limit'}`, 'The exact maximum can only be read from outside the Worker.',
+    ...usageLines(usage),
   ].join('\n'));
   if (!r.ok && r.retry) await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('report:first', ?) ON CONFLICT (key) DO NOTHING").bind(eventId).run();
 }
@@ -145,11 +147,11 @@ export async function webhook(req, env, getUsage, now) {
     try {
       if (cmd === '/pause') {
         await pause(env);
-        await tell('⏸ Paused. Nothing more goes to the group. I keep following the matches.\nSend /resume to start again. What happens in between will be skipped.');
+        await tell('⏸ Paused\nNothing more goes to the group.\nI keep following the matches.\nWhat happens in between will be skipped.\nSend /resume to start again.');
       } else if (cmd === '/resume') {
         await resume(env, now);
         for (const l of SENDERS) await env.SENDER?.get(env.SENDER.idFromName(l)).kick(l);
-        await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed. New events will be posted from now on. Corrections to earlier messages are sent now.');
+        await tell(isDry(env) ? '▶️ Resumed, but the bot is still in dry run.' : '▶️ Resumed\nNew events will be posted from now on.\nCorrections to earlier messages are sent now.');
       } else if (cmd === '/status') await tell(await status(env, await getUsage(), now));
     } catch (e) {
       console.error('command failed:', e.message);
