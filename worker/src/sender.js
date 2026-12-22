@@ -6,7 +6,7 @@
 // - a post that may have arrived becomes "checking". Two minutes later the bot looks for it in the group (recover.js) and
 //   sends it again, with the late sign, only if it is certainly not there.
 import { call } from './telegram.js';
-import { hhmm, joinMoments, LEAGUE_NAMES, markLate, newHeader } from './format.js';
+import { countMoments, hhmm, joinMoments, LEAGUE_NAMES, markLate, newHeader } from './format.js';
 import { KNOWN, LOW, search } from './recover.js';
 import { alert, isLiveTopic, logError, PAUSED, safeTellOwner, threads } from './store.js';
 
@@ -26,7 +26,10 @@ const BIG_PER_HOUR = [6, 5, 4];        // big moments in General, by importance:
 
 const botName = (league) => `The ${LEAGUE_NAMES[league] || 'General'} bot`;
 // One line about a message, for the owner.
-const label = (x) => (/<h3>(.*?)<\/h3>/.exec(x.text)?.[1] || x.text.split('\n').slice(0, 3).join(' · ')).replace(/<[^>]+>|⏪ /g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const label = (x) => {
+  const [first, ...more] = x.text.split('\n').slice(0, 3).filter((l) => !l.startsWith('📍')), text = /<h3>(.*?)<\/h3>/.exec(x.text)?.[1] || first + (more.length ? ` (${more.join(', ').replace(/[()]/g, '')})` : '');
+  return text.replace(/<[^>]+>|⏪ /g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+};
 // The main and the Live copy of one event are one line; key moments are only counted.
 const listed = (left) => { const km = left.filter((x) => x === 'km').length; return [...new Set(left.filter((x) => x !== 'km')), ...(km ? [`${km} key-moment message(s)`] : [])].map((x) => `\n• ${x}`).join(''); };
 
@@ -188,7 +191,7 @@ export async function flush(env, league, io) {
   }
   // Key moments: drop old ones, then join what is left into one message per match.
   const perMatch = new Map(), joins = []; // a joined message remembers where its text went
-  const lines = (x) => x.text.split('\n').length - 1;
+  const lines = (x) => countMoments(x.text);
   for (const x of items) {
     if (x.gone) continue;
     // Nothing is joined across a goal or red card of the same match: the order would be lost.

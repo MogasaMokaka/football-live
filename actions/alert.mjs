@@ -15,7 +15,7 @@ if (import.meta.main) {
     times = (await r.json()).workflow_runs.filter((x) => String(x.id) !== e.GITHUB_RUN_ID).map((x) => ms(x.run_started_at)).filter((t) => Date.now() / 1000 - t < 86400);
   } catch (x) { console.log('could not read earlier runs:', x.message); }
   if (shouldAlert(times, Date.now() / 1000)) {
-    const r = await tellOwner(e, `⚠️ Football Live: a daily posts run on GitHub failed. The next run, in about 15 minutes, tries again.\n${e.GITHUB_SERVER_URL}/${e.GITHUB_REPOSITORY}/actions/runs/${e.GITHUB_RUN_ID}`);
+    const r = await tellOwner(e, `⚠️ Football Live: a daily posts run on GitHub failed.\nThe next run, in about 15 minutes, tries again.\n${e.GITHUB_SERVER_URL}/${e.GITHUB_REPOSITORY}/actions/runs/${e.GITHUB_RUN_ID}`);
     console.log('owner told:', r.ok || r.error);
   } else console.log('owner was told less than an hour ago');
 }

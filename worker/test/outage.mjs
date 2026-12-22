@@ -93,7 +93,7 @@ await test('13 December again: 90 minutes of 502 for one bot: one alert, one all
   assert.deepEqual(o.texts(), ['new table', '<h3>⏪ 🏁 Full-time</h3>']);
   const rest = o.t.owner.slice(1).join('\n');
   assert.equal(o.t.owner.filter((x) => x.startsWith('✅')).length, 1); assert.ok(o.t.owner.length <= 3, `${o.t.owner.length} alerts`);
-  assert.match(rest, /RED CARD! Friedl/); assert.match(rest, /GOAL! Leverkusen · Bremen 0–3/);
+  assert.match(rest, /RED CARD! Friedl/); assert.match(rest, /GOAL! Leverkusen \(Bremen 0–3/);
   log('     alerts:', JSON.stringify(o.t.owner));
 });
 await test('two messages unclear and one number found: nothing sent again, owner told, texts kept', async () => {

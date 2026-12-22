@@ -11,7 +11,7 @@ export function checkHeartbeat(heartbeatValue, undeliveredCount, now) {
   if (!heartbeatValue) issues.push('heartbeat missing from D1 (Worker may never have started)');
   else {
     const age = now - Number(heartbeatValue);
-    if (Number.isNaN(age) || age > MAX_AGE) issues.push(`heartbeat is stale (${Math.round(age / 60)} min old, limit 20 min) — Worker may be down`);
+    if (Number.isNaN(age) || age > MAX_AGE) issues.push(`heartbeat is stale (${Math.round(age / 60)} min old, limit 20 min): the Worker may be down`);
   }
   if (undeliveredCount > 0) issues.push(`${undeliveredCount} undelivered private alert(s) waiting in D1`);
   return { ok: issues.length === 0, issues };

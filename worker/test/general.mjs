@@ -108,7 +108,7 @@ await test('scores board: one message a day, edited only on change, ends as fina
   q.exec("UPDATE matches SET status='ft' WHERE event_id='2'"); const last = await step();
   assert.ok(last.over); assert.deepEqual(q.group().map((c) => c.method), ['sendMessage', 'editMessageText', 'editMessageText', 'editMessageText']);
   const [one] = [...q.telegram.shown.values()]; assert.equal(q.telegram.shown.size, 1);
-  assert.match(q.group()[1].text, /Live scores · Sat 12 Dec[\s\S]*Leeds 1–0 Hull · 12'[\s\S]*18:00 Betis v Elche &amp; Co/);
+  assert.match(q.group()[1].text, /Live scores<\/b>\nSat 12 Dec[\s\S]*Leeds 1–0 Hull \(12'\)[\s\S]*18:00 Betis v Elche &amp; Co/);
   assert.match(one.text, /🏁 Final scores[\s\S]*Leeds 1–0 Hull\n[\s\S]*Betis 0–0 Elche &amp; Co$/); assert.ok(!one.text.includes('Old'));
 });
 const standings = (pts) => ({ children: [{ standings: { entries: Array.from({ length: 20 }, (_, i) => ({ team: { id: String(i), abbreviation: 'T' + String.fromCharCode(65 + i) + 'X', shortDisplayName: 'Team' + i }, stats: Object.entries({ rank: i + 1, gamesPlayed: 10, wins: 5, ties: 2, losses: 3, pointDifferential: 3 - i, points: pts - i }).map(([name, value]) => ({ name, value })) })) } }] });
@@ -128,7 +128,7 @@ await test('a team missing from the code map: owner told once', async () => {
   now += 100; const q = setup({ espn: () => j });
   for (let i = 0; i < 3; i++) { await runTable(q.env, 'eng.1', Math.floor(now)); now += 4000; }
   const told = q.telegram.calls.filter((c) => c.chat_id === '42').map((c) => c.text);
-  assert.equal(told.length, 1); assert.match(told[0], /Premier League: Southampton \(ESPN ID 376\).*as SOU/);
+  assert.equal(told.length, 1); assert.match(told[0], /Premier League: Southampton \(ESPN ID 376\)\n.*as SOU/);
 });
 await test('a goal goes before table and board edits', async () => {
   const q = setup({ espn: () => standings(40) }); now += 100;
@@ -163,7 +163,7 @@ await test('break: one look every 6 hours, no alert, shown in /status, ends in t
   assert.equal((await run()).state, 'fixtures'); const r = await run();
   assert.equal(r.state, 'idle'); assert.equal(calls, 1); assert.equal(r.rest, espnDay(now + 9 * 86400)); assert.equal(r.wake, now + 6 * 3600);
   assert.match(await status(q.env, null, now), /Premier League: on a break until 21 Dec/);
-  await healthReport(q.env, null, now); assert.match(q.telegram.calls.at(-1).text, /Premier League: 0 new, 0 edits \(on a break until 21 Dec\)/);
+  await healthReport(q.env, null, now); assert.match(q.telegram.calls.at(-1).text, /Premier League: 0 new \(0 edits, on a break until 21 Dec\)/);
   calendar = [day(-3), day(2)]; now += 6 * 3600; await run(); await run(); assert.equal(calls, 3); assert.equal((await run()).rest, '');
   assert.match(await status(q.env, null, now), /Premier League: none/);
   // ESPN failure while resting still returns rest so no false alert fires even with empty watch memory.
@@ -239,7 +239,7 @@ await test('health report: counts, delay, limits, GitHub runs', async () => {
   q.exec(`INSERT INTO sent_log (time, league, thread, kind, action, text) VALUES ('${iso}','eng.1','x','goal_edit','edit','t'); INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES ('A1','eng.1',5,${ko}),('preview:A1','eng.1',5,${ko})`);
   const r = await healthReport({ ...q.env, GH_DISPATCH_TOKEN: 't' }, { r: 250000, w: 900, cpu: 2, peak: { r: { h: 15, c: 90000 }, w: { h: 15, c: 400 } } }, now);
   const text = q.telegram.calls.at(-1).text; assert.ok(r.ok);
-  for (const x of [/Premier League: 4 new, 1 edits/, /General: 0 new/, /Errors: none/, /2 run\(s\) stopped/, /250,000 \(5% of the free limit\), busiest hour 18:00 with 90,000/, /900 \(under 1%\)/, /average 80 s over 2, slowest 2 min 0 s \(Leeds v Hull, 80'\)/, /96 OK, 1 failed/, /expires in 10 days/]) assert.match(text, x);
+  for (const x of [/Premier League: 4 new \(1 edits/, /General: 0 new/, /Errors: none/, /2 run\(s\) stopped/, /250,000 \(5% of the free limit\)\n• Busiest hour: 18:00 \(90,000\)/, /900 \(under 1% of the free limit\)/, /• Average: 80 s \(2 measured\)\n• Slowest: 2 min 0 s \(Leeds v Hull, 80'\)/, /• OK: 96\n• Failed: 1/, /expires in 10 days/]) assert.match(text, x);
   await healthReport(q.env, null, now); assert.match(q.telegram.calls.at(-1).text, /no data for this day[\s\S]*not available/);
 });
 assert.equal(LEAGUES.length, 5);

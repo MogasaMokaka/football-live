@@ -175,10 +175,9 @@ function menuScreen(isOwner, note = '') {
 }
 
 function helpScreen(env, isOwner) {
-  const owner = isOwner ? '<h4>Owner</h4><p>/status — bot status &amp; load<br>/pause — stop group messages<br>/resume — resume group messages</p>' : '';
-  const html = '<h3>ℹ️ Help</h3><p>Tap the buttons to move around; every screen has ⬅️ Back and 🏠 Menu. Times are Dar es Salaam (EAT).</p>'
-    + '<p>Shortcuts: /menu · /live · /next · /table <code>pl</code> · /topscorers <code>laliga</code></p>'
-    + '<p>Goals, cards and line-ups are posted live in the group.</p>' + owner;
+  const owner = isOwner ? '<h4>Owner</h4><ul><li>/status: bot status and load</li><li>/pause: stop group messages</li><li>/resume: resume group messages</li></ul>' : '';
+  const html = '<h3>ℹ️ Help</h3><ul><li>Tap the buttons to move around</li><li>Every screen has ⬅️ Back and 🏠 Menu</li><li>Goals, cards and line-ups are posted live in the group</li><li>Times are Dar es Salaam (EAT)</li></ul>'
+    + '<h4>Shortcuts</h4><ul><li>/menu</li><li>/live</li><li>/next</li><li>/table <code>pl</code></li><li>/topscorers <code>laliga</code></li></ul>' + owner;
   return screen(html, env.GROUP_LINK ? [[{ text: '👥 Open the group', url: env.GROUP_LINK }]] : []);
 }
 
@@ -190,12 +189,12 @@ async function liveScreen(env, filter, now) {
   if (!shown.length) {
     return screen(`<h3>🔴 Live</h3><p>No matches live right now.</p>${updated(now)}`, [[btn('📅 Next', 'nx')]]);
   }
-  const blocks = comps.filter((l) => f === 'all' || l === f).map((l) => `<h4>${esc(generalName(l))}</h4><p>${shown.filter((m) => m.league === l)
-    .map((m) => `${esc(teamName(m, 'home'))} <b>${m.home_score}–${m.away_score}</b> ${esc(teamName(m, 'away'))} · ${esc(liveMinute(m, now))}`).join('<br>')}</p>`);
+  const blocks = comps.filter((l) => f === 'all' || l === f).map((l) => `<h4>${esc(generalName(l))}</h4><ul>${shown.filter((m) => m.league === l)
+    .map((m) => `<li>${esc(teamName(m, 'home'))} <b>${m.home_score}–${m.away_score}</b> ${esc(teamName(m, 'away'))} (${esc(liveMinute(m, now))})</li>`).join('')}</ul>`);
   const ordered = comps.flatMap((l) => shown.filter((m) => m.league === l));
-  const matchRows = ordered.slice(0, 30).map((m) => [btn(`${teamName(m, 'home')} ${m.home_score}–${m.away_score} ${teamName(m, 'away')} · ${liveMinute(m, now)}`, `lv:m:${m.event_id}:${f}`)]);
+  const matchRows = ordered.slice(0, 30).map((m) => [btn(`${teamName(m, 'home')} ${m.home_score}–${m.away_score} ${teamName(m, 'away')} (${liveMinute(m, now)})`, `lv:m:${m.event_id}:${f}`)]);
   const filters = comps.length > 1 ? pairs([...(f === 'all' ? [] : [btn('🔴 All live', 'lv:all')]), ...comps.filter((l) => l !== f).map((l) => btn(generalName(l), `lv:${l}`))]) : [];
-  return screen(`<h3>🔴 Live${f === 'all' ? '' : ` · ${esc(generalName(f))}`}</h3>${blocks.join('')}<p>Tap a match for details.</p>${updated(now)}`,
+  return screen(`<h3>🔴 Live</h3>${blocks.join('')}<p>Tap a match for details.</p>${updated(now)}`,
     [...matchRows, ...filters, [btn('🔄 Refresh', `lv:${f}`)]]);
 }
 
@@ -206,13 +205,12 @@ async function matchScreen(env, id, filter, now) {
   let S = {};
   try { S = JSON.parse(m.state || '{}'); } catch { /* keep empty */ }
   const when = { live: `⏱ ${liveMinute(m, now)}`, ht: '⏸ Half-time', ft: '🏁 Full-time', done: '🏁 Full-time', off: '❌ Postponed / cancelled', pre: `🕒 Kick-off ${eatDay(m.kickoff_utc)}, ${hhmm(m.kickoff_utc)} EAT` }[m.status] || esc(m.status);
-  const tag = (g) => (g.og ? ' (OG)' : g.pen ? ' (pen)' : '');
-  const goals = (t) => (S.goals || []).filter((g) => !g.off && g.t === t).sort((a, b) => order(a) - order(b)).map((g) => `${esc(g.name || 'TBC')}${tag(g)} ${esc(g.d || '')}`.trim());
-  const reds = (S.reds || []).filter((r) => !r.off).sort((a, b) => order(a) - order(b)).map((r) => `🟥 ${esc(r.name || 'TBC')} (${esc(teamName(m, r.t))}) ${esc(r.d || '')}${r.sy ? ', second yellow' : ''}`);
-  const scorers = ['home', 'away'].map((t) => (goals(t).length ? `<p>⚽ <b>${esc(teamName(m, t))}</b>: ${goals(t).join(', ')}</p>` : '')).join('');
+  const tag = (g) => (g.og ? ' (own goal)' : g.pen ? ' (penalty)' : '');
+  const item = (icon, x, extra) => [order(x), `${icon} ${esc(x.d || '')} <b>${esc(teamName(m, x.t))}</b>: ${esc(x.name || 'TBC')}${extra}`];
+  const events = [...(S.goals || []).filter((g) => !g.off).map((g) => item('⚽', g, tag(g))), ...(S.reds || []).filter((r) => !r.off).map((r) => item('🟥', r, r.sy ? ' (second yellow)' : ''))].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  const li = (list) => (list.length ? `<ul>${list.map((x) => `<li>${x}</li>`).join('')}</ul>` : '');
   const html = `<h3>${esc(teamName(m, 'home'))} ${m.home_score}–${m.away_score} ${esc(teamName(m, 'away'))}</h3>`
-    + `<p>${when}</p>${scorers}${reds.length ? `<p>${reds.join('<br>')}</p>` : ''}`
-    + `<p>🏆 ${esc(compName(m.league))}${m.venue ? `<br>🏟 ${esc(m.venue)}` : ''}</p>${updated(now)}`;
+    + `<p>${when}</p>${li(events)}${li([`🏆 ${esc(compName(m.league))}`, ...(m.venue ? [`📍 ${esc(m.venue)}`] : [])])}${updated(now)}`;
   return screen(html, [[btn('🔄 Refresh', `lv:m:${m.event_id}:${filter || 'all'}`)]], back);
 }
 
@@ -252,10 +250,10 @@ async function nextScreen(env, tab, filter, page, now) {
   const part = list.slice(p * PAGE, p * PAGE + PAGE);
   const days = [...new Set(part.map((m) => eatDay(m.kickoff_utc)))];
   const body = part.length
-    ? days.map((d) => `<h4>${d}</h4><p>${part.filter((m) => eatDay(m.kickoff_utc) === d).map((m) => `${hhmm(m.kickoff_utc)} · <b>${esc(teamName(m, 'home'))} vs ${esc(teamName(m, 'away'))}</b>${f === 'all' ? ` · ${esc(generalName(m.league))}` : ''}`).join('<br>')}</p>`).join('')
+    ? days.map((d) => `<h4>${d}</h4>${part.filter((m) => eatDay(m.kickoff_utc) === d).map((m) => `<p><b>${esc(teamName(m, 'home'))} vs ${esc(teamName(m, 'away'))}</b></p><ul><li>🕒 ${hhmm(m.kickoff_utc)}</li>${f === 'all' ? `<li>${esc(generalName(m.league))}</li>` : ''}</ul>`).join('')}`).join('')
     : `<p>No kickoffs ${tab === 't' ? 'left today' : tab === 'm' ? 'tomorrow' : 'in the next 7 days'}${f === 'all' ? '' : ` in ${esc(compName(f))}`}.</p>`;
-  const html = `<h3>📅 Next · ${TABS[tab]}${f === 'all' ? '' : ` · ${esc(generalName(f))}`}</h3>${body}`
-    + `<p><i>${list.length ? `${list.length} kickoff${list.length === 1 ? '' : 's'}${pages > 1 ? ` · page ${p + 1} of ${pages}` : ''} · ` : ''}Times: Dar es Salaam (EAT)</i></p>`;
+  const html = `<h3>📅 Next: ${TABS[tab]}</h3>${f === 'all' ? '' : `<p>${esc(generalName(f))}</p>`}${body}`
+    + `${list.length ? `<p><i>${list.length} kickoff${list.length === 1 ? '' : 's'}${pages > 1 ? ` (page ${p + 1} of ${pages})` : ''}</i></p>` : ''}<p><i>Times: Dar es Salaam (EAT)</i></p>`;
   const tabs = Object.entries(TABS).map(([k, label]) => btn(k === tab ? `• ${label}` : label, `nx:${k}:${f}:0`));
   const paging = [...(p > 0 ? [btn('◀️ Previous', `nx:${tab}:${f}:${p - 1}`)] : []), ...(p < pages - 1 ? [btn('▶️ More', `nx:${tab}:${f}:${p + 1}`)] : [])];
   const filters = comps.length > 1 || f !== 'all' ? pairs([...(f === 'all' ? [] : [btn('📅 All competitions', `nx:${tab}:all:0`)]), ...comps.filter((l) => l !== f).map((l) => btn(generalName(l), `nx:${tab}:${l}:0`))]) : [];
@@ -301,8 +299,9 @@ async function scorerScreen(env, slug, now) {
 }
 
 function statusScreen(text) {
-  const lines = String(text).split('\n').filter((l) => l.trim()).map((l) => esc(l));
-  return screen(`<h3>⚙️ Status</h3><p>${lines.join('<br>')}</p>`, [[btn('🔄 Refresh', 'm:st')]]);
+  // "• " lines become one list, every other line its own paragraph.
+  const html = String(text).split('\n').filter((l) => l.trim()).map((l) => (l.startsWith('• ') ? `<ul><li>${esc(l.slice(2))}</li></ul>` : `<p>${esc(l)}</p>`)).join('').replaceAll('</ul><ul>', '');
+  return screen(`<h3>⚙️ Status</h3>${html}`, [[btn('🔄 Refresh', 'm:st')]]);
 }
 
 export const errorScreen = (retry) => ({ html: '<h3>⚠️ Couldn\'t load right now</h3><p>The data source did not answer. Please try again in a moment.</p>', reply_markup: { inline_keyboard: [[btn('🔁 Try again', retry), MENU]] } });
@@ -391,7 +390,7 @@ export async function handleMember(env, chatId, cmd, arg, isOwner, now, status) 
   if (!isOwner) {
     const rate = await checkRate(env, hash, RATE_LIMIT, now);
     if (rate === 'drop') return;
-    if (rate === 'warn') { await sendText(env, chatId, `⏳ Slow down a bit — you can send up to ${RATE_LIMIT} commands per minute.`); return; }
+    if (rate === 'warn') { await sendText(env, chatId, `⏳ Slow down a bit: up to ${RATE_LIMIT} commands per minute.`); return; }
   }
   await recordUsage(env, hash, now);
   const { data, note } = commandRoute(cmd, arg);

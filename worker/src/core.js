@@ -318,7 +318,7 @@ async function newTeam(env, league, r) {
   const key = `newteam:${r.id}`;
   const first = await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING RETURNING key').bind(key, r.code).all();
   if (!first.results.length) return;
-  const sent = await tellOwner(env, `🆕 New team in ${LEAGUE_NAMES[league]}: ${r.name} (ESPN ID ${r.id}). It is not in config/team_codes.json, so tables show it as ${r.code} for now. Tell me the right code and I will add it.`);
+  const sent = await tellOwner(env, `🆕 New team in ${LEAGUE_NAMES[league]}: ${r.name} (ESPN ID ${r.id})\nIt is not in config/team_codes.json, so tables show it as ${r.code} for now.\nTell me the right code and I will add it.`);
   if (!sent.ok && !sent.unknown) await env.DB.prepare('DELETE FROM settings WHERE key=?').bind(key).run(); // try again next time
 }
 

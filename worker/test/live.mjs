@@ -37,8 +37,13 @@ await test('VAR decision on its own: main topic and Live at once, no waiting for
   const m = match({ kmAt: T - 10 }), v = play(5, 64, 'VAR - Referee decision cancelled', 'X', 'VAR Decision: No Penalty Home.');
   const { ops } = applySummary(m, sum([booking(1, 63), v]), T);
   const main = ops.find((o) => o.kind === 'var');
-  assert.equal(main.text, "<b>🖥 VAR: no penalty for Home</b>\nHome 0–0 Away | 64'"); assert.equal(main.topic, 'main');
+  assert.equal(main.text, "<b>🖥 VAR: no penalty for Home</b>\nHome 0–0 Away\n⏱ 64'"); assert.equal(main.topic, 'main');
   assert.equal(inLive(ops)[0].length, 3);
+});
+await test('a VAR check that is still going on is not posted; its decision is, when ESPN rewrites the line', () => {
+  const m = match({ kmAt: T - 10 }), line = (text) => play(5, 64, 'VAR - Referee decision cancelled', 'X', text);
+  assert.equal(applySummary(m, sum([line('VAR Checking: Red Card X (Home).')]), T).ops.filter((o) => /VAR/.test(o.text)).length, 0);
+  assert.match(applySummary(m, sum([line('VAR Decision: No Red Card X (Home).')]), T + 60).ops.find((o) => o.kind === 'var').text, /^<b>🖥 VAR: no red card for X/);
 });
 await test('"goal stands" never comes before the goal', () => {
   const m = match(), v = play(5, 64, 'VAR - Referee decision cancelled', 'Nine', 'VAR Decision: Goal Home 1-0 Away (Nine).', { people: [] });

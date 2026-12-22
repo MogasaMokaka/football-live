@@ -20,36 +20,7 @@ const LEAGUES = [
   ['uefa.europa', 'LALIGA', '🇪🇺 Europa & Conference', '🎙 Europa & Conference Live'],
   ['international', 'LIGUE1', '🌍 Internationals', '🎙 Internationals Live'],
 ];
-const GUIDE = `<h2>⚽ Welcome to Football Live</h2>
-<p>Live football from Europe's top 5 leagues, domestic cups, UEFA competitions and internationals, free. Only the bots post here.</p>
-<h3>📍 General</h3>
-<ul>
-<li>🌅 <b>Morning</b>: today's games across all competitions and the big one</li>
-<li>📊 <b>Poll</b>: "Who wins?" poll ~60 minutes before the day's big game, closed with results at full-time</li>
-<li>🔴 <b>Live scores board</b>: one message, updated every 5 minutes (and right after goals)</li>
-<li>🔥 <b>Big moments</b>: late goals, hat-tricks, comebacks, cup upsets, shootouts, leaders dropping points</li>
-<li>🌙 <b>Night</b>: all the day's results</li>
-<li>🗓 <b>Monday</b>: weekend round-up</li>
-</ul>
-<h3>💬 Private commands</h3>
-<p>Open <b>@jaqcusgeneralbot</b> and send <code>/menu</code> (or just say hi). Tap the buttons for live scores with match details, upcoming kickoffs, standings tables and top scorers on demand.</p>
-<h3>⚽ League &amp; domestic cup topics ${ENGLAND} 🇪🇸 🇮🇹 🇩🇪 🇫🇷</h3>
-<p>Includes domestic cups and super cups (FA Cup, Carabao Cup, Copa del Rey, Coppa Italia, DFB-Pokal, Coupe de France and national super cups), clearly labelled inside each country's topic.</p>
-<ul>
-<li>📊 <b>Pinned league table</b>, updated after league matches (unchanged by cups)</li>
-<li>📅 <b>Morning</b>: fixtures, form and last meetings</li>
-<li>📋 <b>Matches</b>: line-ups, goals, red cards, VAR, extra time, penalties, half-time and full-time</li>
-<li>🌙 <b>Night</b>: results, scorers and the new table</li>
-</ul>
-<h3>🏆 UEFA &amp; 🌍 Internationals</h3>
-<ul>
-<li>🏆 <b>Champions League</b> — pinned 36-team league-phase table with qualification zones, plus knockouts with aggregate scores, extra time and penalties</li>
-<li>🇪🇺 <b>Europa &amp; Conference</b> — both competitions labelled, with pinned tables and knockouts</li>
-<li>🌍 <b>Internationals</b> — Nations League, Euro &amp; AFCON qualifying, continental tournaments and senior A-team friendlies</li>
-</ul>
-<h3>🎙 Live topics</h3>
-<p>The same goals, plus saves, chances, cards, subs and live penalty shootout kicks.</p>
-<blockquote>🔕 <b>Too many alerts?</b> Open a topic, tap its name at the top, then tap Mute. All times are Dar es Salaam time.</blockquote>`;
+const GUIDE = require('./lib/guide');
 
 const cfg = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : { leagues: {}, guide_message_id: null };
 const save = () => fs.writeFileSync(FILE, JSON.stringify(cfg, null, 2) + '\n');
