@@ -4,6 +4,7 @@ import * as F from './format.js';
 import { isBig } from './table.js';
 
 const FALLBACK = 110;    // seconds half-time and full-time wait for ESPN's details before they are posted without them
+const GAP = 120;         // without good data for this long, goals and red cards found afterwards are marked late
 const QUIET_AFTER = 900; // seconds of match time: older events are remembered but not posted (late start, outage)
 // All rules count seconds, never checks, because the time between two checks changes (30 s live, 60 s otherwise).
 const HOT = 170;         // after a goal, red card, half-time or full-time the details are read at every check for this long
@@ -39,7 +40,7 @@ const heldItems = (S) => [...S.goals.filter((g) => g.h).map((item) => ({ kind: '
 function release(m, S, x) {
   const { kind, item } = x;
   delete item.h;
-  if (isLate(S, x)) item.lt = 1;
+  if (item.gl || isLate(S, x)) item.lt = 1;
   shown(S, x);
   const text = kind === 'goal' ? F.goal(m, item) : F.red(m, item), key = kind === 'goal' ? goalKey(m, item) : redKey(m, item);
   return op(kind, 'post', `${key}@live`, (item.lt ? F.LATE : '') + text, { topic: 'live', solo: 1, at: x.at });
@@ -98,7 +99,7 @@ function bigMoments(m, S) {
     if (kept[type] || x.q || x.off) return;
     const text = F.big(m, S, kind, x);
     kept[type] = { n: x.n ?? null, r: x.k ?? null, t: x.t, down: x.down, h: hash(text) };
-    ops.push(op('big', 'post', key(type), text, o(prio)));
+    ops.push(op('big', 'post', key(type), (x.gl ? F.LATE : '') + text, { ...o(prio), ...(x.gl && { late: 1 }) }));
   };
   for (const g of [...S.goals].sort(byMinute)) {
     const [my, their] = g.t === 'home' ? g.s : [g.s[1], g.s[0]];
@@ -137,8 +138,10 @@ function bigMoments(m, S) {
 }
 
 const PHASES = { pre: 0, live: 1, ht: 1, ft: 3 };
-export function applyBoard(m, ev, now) {
-  const S = m.state;
+// gap: seconds since the last good board of a match that was already being followed (0: unknown). What happened in a gap
+// is posted once, in order and with the late sign, however old it is.
+export function applyBoard(m, ev, now, gap = 0) {
+  const S = m.state, missed = gap >= GAP, quietAfter = QUIET_AFTER + (missed ? gap : 0);
   const ops = [];
   m.clock = ev.display;
   m.venue = ev.venue || m.venue; m.home_short = ev.homeShort || m.home_short; m.away_short = ev.awayShort || m.away_short;
@@ -178,6 +181,10 @@ export function applyBoard(m, ev, now) {
   if (first) S.due = now + 85;
   ops.push(...releaseLive(m, now, HELD));
 
+  // Seen for the first time after a gap: late, unless it happened just now. The clock stands still in stoppage time and at the breaks.
+  const isMissed = (d) => missed && !(phase === 'live' && ev.clock - d.v < 60 && !/\+/.test(d.d));
+  const lateOp = (x) => (x.gl ? { late: 1 } : {}), lateSign = (x) => (x.gl ? F.LATE : '');
+
   // --- goals
   const D = ev.details.filter((d) => d.goal);
   if (ev.homeScore + ev.awayScore) note(m, S, now, 'scoreboard', `${ev.homeScore}-${ev.awayScore}`, { text: `score ${ev.homeScore}-${ev.awayScore}` });
@@ -208,9 +215,10 @@ export function applyBoard(m, ev, now) {
     const g = { n: ++S.n, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, og: d.og, pen: d.pen, at: now };
     S.goals.push(g);
     g.s = tally(S);
-    if (ev.clock - d.v > QUIET_AFTER) { g.q = 1; return; }
+    if (ev.clock - d.v > quietAfter) { g.q = 1; return; }
+    if (isMissed(d)) g.gl = 1;
     g.h = now;
-    ops.push(op('goal', 'post', goalKey(m, g), F.goal(m, g), { at: F.order(g), solo: 1 }));
+    ops.push(op('goal', 'post', goalKey(m, g), lateSign(g) + F.goal(m, g), { at: F.order(g), solo: 1, ...lateOp(g) }));
     S.hot = now + HOT; S.due = now;
   };
   for (const d of D.filter((x) => !usedD.has(x)).sort(byMinute)) {
@@ -249,9 +257,10 @@ export function applyBoard(m, ev, now) {
     }
     r = { k: d.id || `x${d.v}`, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, s: ['home', 'away'].map((t) => S.goals.filter((g) => !g.off && g.t === t && F.order(g) <= F.order(d)).length) };
     S.reds.push(r); usedR.add(r);
-    if (ev.clock - d.v > QUIET_AFTER) { r.q = 1; continue; }
+    if (ev.clock - d.v > quietAfter) { r.q = 1; continue; }
+    if (isMissed(d)) r.gl = 1;
     r.h = now;
-    ops.push(op('red', 'post', redKey(m, r), F.red(m, r), { at: F.order(r), solo: 1 }));
+    ops.push(op('red', 'post', redKey(m, r), lateSign(r) + F.red(m, r), { at: F.order(r), solo: 1, ...lateOp(r) }));
     S.hot = now + HOT; S.due = now;
   }
   for (const r of S.reds) {

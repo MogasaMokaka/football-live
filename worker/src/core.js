@@ -10,6 +10,7 @@ import { parseTable, pinnedTable, rankOf } from './table.js';
 
 export { LEAGUES, SENDERS };
 const FIXTURE_AGE = 6 * 3600;
+const BACKOFF = 120; // seconds a league without a live match waits after ESPN blocked it (403)
 const BREAK_DAYS = 3; // no matches for this many days ahead means the league is on a break
 
 // Picks the least-busy league bot in the 3-hour window around kickoff, avoiding bots whose own league is playing.
@@ -32,7 +33,8 @@ export async function assignBot(env, kickoffUtc, localCounts = new Map()) {
 
 // ESPN problems are only reported back (out.fail). The clock tells the owner when they last during a live match.
 // calls: { summary(id), kick(league), report(matchId) }, each a separate run.
-export async function runLeague(rawEnv, league, now, calls) {
+// since: the last good scoreboard of a league with a live match, so goals from a gap can be posted late.
+export async function runLeague(rawEnv, league, now, calls, since = 0) {
   const env = meter(rawEnv), comp = compOf(league), myBot = fixedBot(league) || league, shared = isShared(league);
   const out = { state: 'idle', live: 0, espn: null, usage: env.usage };
   try {
@@ -112,13 +114,14 @@ export async function runLeague(rawEnv, league, now, calls) {
         out.espn = now; out.board = now;
         for (const m of playing) {
           const ev = board.get(m.event_id);
-          if (ev) opsOf.set(m, applyBoard(m, ev, now));
+          if (ev) opsOf.set(m, applyBoard(m, ev, now, since ? now - since : 0));
         }
       } catch (e) { problem = e; }
       await logFails(env, league, null, fails, now);
     }
     out.scored = [...opsOf.values()].flat().some((o) => o.kind === 'goal' || o.kind === 'goal_off'); // the scores board is edited at once
     out.live = matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
+    out.due = playing.filter((m) => m.status === 'pre' && m.kickoff_utc <= now).length; // should be on by now: counts as live for the alerts
     out.clocks = Object.fromEntries(matches.filter((m) => m.status === 'live').map((m) => [m.event_id, m.clock]));
     out.over = playing.filter((m) => m.state.ftAt === now).map((m) => m.event_id);
     out.ended = out.over.length > 0;
@@ -149,7 +152,12 @@ export async function runLeague(rawEnv, league, now, calls) {
       const ended = report && over.find((m) => m.event_id === report.value);
       if (ended) await calls.report(ended.event_id);
     }
-    if (problem) { out.state = 'error'; if (isEspn(problem)) out.fail = problem.message; else await alert(env, league, problem.message, now); }
+    if (problem) { out.state = 'error'; if (isEspn(problem)) {
+      out.fail = problem.message;
+      // Never slower while a match is live, due to start or waiting for its full-time message.
+      const busy = out.live || out.due || matches.some((m) => m.state.ftWait);
+      if (/HTTP 403/.test(out.fail) && !busy) out.wake = Math.min(now + BACKOFF, ...matches.filter((m) => m.status === 'pre').map((m) => m.kickoff_utc));
+    } else await alert(env, league, problem.message, now); }
   } catch (e) {
     out.state = 'error';
     if (isEspn(e)) { out.fail = e.message; out.wake = now + 300; if (e.rest !== undefined) out.rest = e.rest; } // only the fixture list gets here: try again in 5 minutes

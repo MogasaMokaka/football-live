@@ -8,6 +8,7 @@ import { runLeague, runSummary } from '../src/core.js';
 import { flush } from '../src/sender.js';
 import { firstReport } from '../src/control.js';
 import { order } from '../src/format.js';
+import { watch } from '../src/watch.js';
 
 const DIR = path.join(import.meta.dirname, '..', '..', 'data', 'samples');
 const read = (f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
@@ -92,7 +93,8 @@ export function simulate(league, id, { mutate } = {}) {
   return { full, marks, setNow: (x) => { now = x; }, board, summary };
 }
 
-export async function replay(league, id, { live = false, mutate, refuse, onMinute, report, table } = {}) {
+// blocked(now, marks): true while ESPN answers 403 on both addresses.
+export async function replay(league, id, { live = false, mutate, refuse, onMinute, report, table, blocked = () => false } = {}) {
   const { full, marks, setNow, board, summary } = simulate(league, id, { mutate });
   const counts = { board: 0, summary: 0, maxSubrequests: 0 };
   let sub = 0, t2 = 0;
@@ -102,6 +104,7 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
   globalThis.fetch = async (url, init) => {
     sub++;
     const json = (o) => new Response(JSON.stringify(o));
+    if (url.includes('espn.com') && blocked(t2, marks)) return new Response('', { status: 403 });
     if (url.includes('/scoreboard')) { counts.board++; return json(board()); }
     if (url.includes('/summary')) { counts.summary++; return json(summary()); }
     if (url.startsWith('https://api.telegram.org/') && live) return json(telegram.handle(url, JSON.parse(init.body)));
@@ -112,7 +115,7 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
   if (report) env.DB.raw.prepare("INSERT INTO settings VALUES ('report:first', ?)").run(id);
   const log = console.log, err = console.error; const errors = [];
   console.log = () => {}; console.error = (x) => errors.push(x);
-  let idleEspn = 0;
+  let idleEspn = 0; const memory = {}, alerts = []; // memory: what the Clock keeps for the alerts and for gaps
   // Like the Clock: every 30 seconds while the match is live, every minute otherwise.
   for (let now = Math.floor(marks.ko - 100 * 60), step = 60; now < marks.ft + 40 * 60; now += step) {
     setNow(now); t2 = now;
@@ -123,14 +126,15 @@ export async function replay(league, id, { live = false, mutate, refuse, onMinut
       summary: (x) => run(() => runSummary(env, x, now)),
       kick: (l) => run(() => drain(env, l, io, now + step - 1, run)),
       report: (x) => run(() => firstReport(env, x, { r: 1, w: 1 }, now)),
-    }));
+    }, memory[league]?.live ? memory[league].ok : 0));
+    alerts.push(...watch(memory, { [league]: r }, now, []).map(([, text, once]) => ({ now, text, once })));
     step = r.live ? 30 : 60;
     if (r.state === 'idle') idleEspn += counts.board + counts.summary - b;
   }
   console.log = log; console.error = err;
   const all = (q) => env.DB.raw.prepare(q).all();
   const sent = all('SELECT * FROM sent_log ORDER BY id');
-  return { counts, errors, idleEspn, telegram, full, env, log: all('SELECT * FROM dry_run_log ORDER BY id'), match: all('SELECT * FROM matches')[0], result: all('SELECT * FROM results')[0], sent, posted: all('SELECT * FROM posted_events') };
+  return { alerts, marks, counts, errors, idleEspn, telegram, full, env, log: all('SELECT * FROM dry_run_log ORDER BY id'), match: all('SELECT * FROM matches')[0], result: all('SELECT * FROM results')[0], sent, posted: all('SELECT * FROM posted_events') };
 }
 
 // Acts like the Sender alarm: run again after the wait it asks for, until the given time.

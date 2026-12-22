@@ -118,6 +118,14 @@ Free Telegram live-football bot. The owner plans, Claude codes.
 - Daily posts do the same: a `daily_posts` row with a text but no message ID is looked for by the next run. Message ID 0 = unclear.
 - The bot finds its own messages by forwarding to the owner's chat, which fails with 403 for league bots. If the owner ever starts a league bot, such a check would briefly deliver a copy there (it is deleted at once).
 
+## When ESPN blocks us (HTTP 403; since 22 December 2026; tests in `worker/test/blocked.mjs`)
+- Blocks came in bursts of up to 9 minutes (13 to 21 December), for several leagues at once. In a burst most checks fail, some work.
+- `getText()` in espn.js: the second try goes to `site.web.api.espn.com`, ESPN's own second address with the same data; after a 403 it first waits 1 to 3 random seconds. In `espn_log` a failure there ends with "(second address)", so it can be seen whether both are blocked together.
+- The 30 s checks of live matches never slow down. Only a league with no match live, due to start or waiting for its full-time message waits 2 minutes after a 403 (`BACKOFF` in core.js), never past a kick-off.
+- `watch.js`: 3 minutes without a good scoreboard while a match is live (or should have started) = one private alert, and one when it works again.
+- The Clock gives each run the time of the last good scoreboard. After a gap of 2 minutes or more, goals and red cards found for the first time are posted once, in order and with ⏪, however old. Without a known gap (late start) those older than 15 match minutes stay silent as before.
+- Good checks are not logged (that would cost a D1 write every 30 s), so audits infer them from the missing failures.
+
 ## Known issues
 - Early-round/lower-division domestic cup matches (e.g. Coupe de France early rounds) may have sparse ESPN summaries (`keyEvents: 0, commentary: 0, rosters: 0`); scoreboard score/goals still work.
 - All 28 AFC Asian Cup 2027 January fixtures currently carry `STATUS_POSTPONED` in ESPN.

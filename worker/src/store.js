@@ -36,7 +36,7 @@ export const PAUSED = "EXISTS (SELECT 1 FROM settings WHERE key='paused' AND val
 const queueOne = (env, league, eventId, o, now, prio = o.prio) => env.DB.prepare(
   `INSERT INTO posted_events (event_key, event_id, league, kind, telegram_chat_thread, status, payload, posted_at, prio, target)
    VALUES (?,?,?,?,?, ${isDry(env) ? "'dry'" : `CASE WHEN ${PAUSED} THEN 'skipped' ELSE 'queued' END`}, ?,?,?,?) ON CONFLICT (event_key) DO NOTHING RETURNING event_key`,
-).bind(o.key, eventId, league, o.kind, o.topic, isDry(env) ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich }), now, prio ?? PRIO[o.kind] ?? 9, o.target || null);
+).bind(o.key, eventId, league, o.kind, o.topic, isDry(env) ? null : JSON.stringify({ action: o.action, text: o.text, rich: !!o.rich, late: o.late }), now, prio ?? PRIO[o.kind] ?? 9, o.target || null);
 // Messages that belong to no single match: the scores board and the pinned tables.
 export async function enqueue(env, league, ops, now, extra = []) {
   const res = await env.DB.batch([...extra, ...ops.map((o) => queueOne(env, league, null, o, now))]);
@@ -123,6 +123,16 @@ export async function alert(env, league, text, now) {
     return;
   }
   await safeTellOwner(env, 'alert', `⚠️ Football Live (${league}): ${clean}${count > 1 ? `\nSeen ${count} times in total.` : ''}`, now);
+}
+
+// One private message each time, without the 30-minute limit: the caller makes sure it is due only once.
+export async function tellOnce(env, league, kind, text, now) {
+  if (isDry(env)) {
+    await env.DB.prepare('INSERT INTO dry_run_log (time, league, thread, action, event_key, text) VALUES (?,?,?,?,?,?)').bind(new Date(now * 1000).toISOString(), league, 'owner', 'alert', kind, text).run();
+    return;
+  }
+  if (kind === 'nodata') await logError(env, league, text, now);
+  await safeTellOwner(env, kind, text, now);
 }
 
 // Records a private alert/report that could not be delivered via Telegram, so GitHub Actions fails and emails the owner.

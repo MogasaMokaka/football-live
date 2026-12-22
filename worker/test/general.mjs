@@ -141,12 +141,15 @@ await test('alerts: ESPN failing, stuck league, missing details, error spike; qu
   const w = {}, t = (min) => 1000 + min * 60, go = (min, v, errors = []) => watch(w, v, t(min), errors).map((x) => x[1].slice(0, 25));
   const ok = { state: 'active', live: 2, board: 1 }, bad = { state: 'error', live: 2, fail: 'ESPN HTTP 503' };
   assert.deepEqual(go(0, { 'eng.1': ok }), []);
-  for (let i = 1; i <= 5; i++) assert.deepEqual(go(i, { 'eng.1': bad }), []);
-  assert.deepEqual(go(6, { 'eng.1': bad }), ['ESPN has been failing for']);
-  assert.equal(go(10, { 'eng.1': bad }).length, 2); // now also stuck
-  assert.deepEqual(go(11, { 'eng.1': ok }), []);
-  assert.deepEqual(go(20, {}), []); assert.deepEqual(go(21, {}), ['No successful ESPN fetch ']); // runs die without an answer
-  assert.deepEqual(go(22, { 'eng.1': { state: 'idle', live: 0 } }), []); assert.deepEqual(go(200, {}), []);
+  for (const i of [1, 2, 2.5]) assert.deepEqual(go(i, { 'eng.1': bad }), []);
+  assert.deepEqual(go(3, { 'eng.1': bad }), ['⚠️ Premier League: no goo']);
+  for (const i of [3.5, 4, 40]) assert.deepEqual(go(i, { 'eng.1': bad }), []); // told once
+  assert.deepEqual(go(41, { 'eng.1': ok }), ['✅ Premier League: ESPN gi']); assert.deepEqual(go(41.5, { 'eng.1': ok }), []);
+  assert.deepEqual(go(43, {}), []); assert.deepEqual(go(44.5, {}), ['⚠️ Premier League: no goo']); // runs die without an answer
+  assert.deepEqual(go(46, { 'eng.1': { state: 'active', live: 0, board: 1 } }), ['✅ Premier League: ESPN gi']); assert.deepEqual(go(200, {}), []);
+  // A match that should have started counts as live; a league that slept starts counting then.
+  const due = { state: 'error', live: 0, due: 1, fail: 'ESPN HTTP 403' }, z = { 'ita.1': { live: 0, ok: 5 } };
+  assert.equal(watch(z, { 'ita.1': due }, 90_000, []).length, 0); assert.equal(watch(z, { 'ita.1': due }, 90_120, []).length, 1);
   assert.equal(watch({}, {}, 9000, [8500, 8600, 8700, 8800, 8900]).length, 1); assert.equal(watch({}, {}, 9000, [100, 200, 8700, 8800, 8900]).length, 0);
   // No matches on: a missing fixture list matters after an hour, and not at all during a break.
   const f = { state: 'error', live: 0, fail: 'ESPN timeout' }, a = {}, b = { 'eng.1': { live: 0, ok: 0, rest: '20270801' } };
