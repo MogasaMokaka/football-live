@@ -46,4 +46,4 @@ An earlier version of this report said that all replay messages were deleted. Th
 ## Added later the same morning
 - Table headers are 3-letter codes (`tableCode` in format.js): ESPN's abbreviation, or the first 3 letters of the short name if ESPN's is not exactly 3 letters (LILL becomes LIL, B04 becomes LEV). Deployed 06:3x EAT.
 - A second replay with the new formats was posted (64 messages). For its deletion, see Cleanup above.
-- Known issue, left on purpose: see CLAUDE.md.
+- Known issue, left on purpose: see AGENTS.md.

@@ -1,6 +1,6 @@
 # Football Live — Handover Summary
 
-A plain-words overview of this project for a new planner. Full technical details live in [CLAUDE.md](CLAUDE.md) (the project guide) and the `REPORT_*.md` files.
+A plain-words overview of this project for a new planner. Full technical details live in [AGENTS.md](AGENTS.md) (the project guide) and the `REPORT_*.md` files.
 
 ## What It Does
 Football Live is a **100% free** Telegram live-football bot for a read-only supergroup with Topics enabled. It tracks **23 competitions** using ESPN's public JSON endpoints:
@@ -25,7 +25,7 @@ Members read live updates in the group and can also message the General bot priv
   - **Telegram rule:** Bots cannot see other bots' messages. Only the bot that sent a message can edit, delete, or verify it.
 - **ESPN Data:** Public JSON (`scoreboard` and `summary`). Match days use US Eastern time (rolling over at 07:00 or 08:00 Dar es Salaam time). All user-facing times are Dar es Salaam (EAT).
 
-## Key Rules (from `CLAUDE.md`)
+## Key Rules (from `AGENTS.md`)
 - **Free only:** No paid plans, ever. Respect Workers Free (10 ms CPU/run, 50 subrequests/run), D1 Free (5M reads/day, 100k writes/day), and Telegram (~20 msgs/min/group).
 - **Public repo & secrets:** Never print, log, or commit any token (mask as first 6 chars + `***`). Never log Telegram request URLs. `.env`, `.dev.vars`, and `data/` must never be tracked — always check `git status` before pushing.
 - **Test before deploy:** Every change is dry-run tested before going live. `npm run deploy` in `worker/` runs all tests first — never deploy past a failed test, and never deploy while a match is live or within 75 min of a kickoff.
