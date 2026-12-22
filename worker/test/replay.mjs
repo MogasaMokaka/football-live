@@ -1,6 +1,6 @@
 // Replays finished matches from data/samples through the real Worker code, minute by minute.
 // ESPN, the database and Telegram are stand-ins on this PC: nothing leaves the machine.
-// Usage: node test/replay.mjs <league> <eventId> [--live-mock] [--quiet]     node test/replay.mjs all
+// Usage: node test/replay.mjs <league> <eventId> [--live-mock] [--quiet]     node test/replay.mjs all [part/parts]
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -169,7 +169,10 @@ export function orderProblems(messages) {
 const [a, b] = import.meta.main ? process.argv.slice(2) : [];
 if (a === 'all') {
   let bad = 0, most = 0, calls = 0;
-  for (const f of fs.readdirSync(DIR).filter((x) => /_summary_/.test(x))) {
+  const [part, parts] = b ? b.split('/').map(Number) : [1, 1]; // "2/4" = the second of four parts, so parts can run side by side
+  const files = fs.readdirSync(DIR).filter((x) => /_summary_/.test(x)).filter((_, i) => i % parts === part - 1);
+  if (!files.length) throw new Error('no matches to replay');
+  for (const f of files) {
     const [, l, id] = f.match(/^(\w+\.\d)_summary_(\d+)/);
     const r = await replay(l, id);
     const goals = JSON.parse(r.result?.goals || '[]');
@@ -224,7 +227,7 @@ if (a === 'all') {
     if (issues.length) bad++;
     console.log(f.slice(0, -5), issues.length ? 'PROBLEM ' + [...new Set(issues)].slice(0, 5).join(', ') : 'ok', `| Telegram calls ${v.telegram.calls.length}`);
   }
-  console.log(`Telegram calls per match: ${Math.round(calls / 53)} on average. Most subrequests in one run: ${most}`);
+  console.log(`Telegram calls per match: ${Math.round(calls / files.length)} on average. Most subrequests in one run: ${most}`);
   console.log(bad ? `${bad} with problems` : 'all ok');
   if (bad) process.exitCode = 1;
 } else if (a) {
