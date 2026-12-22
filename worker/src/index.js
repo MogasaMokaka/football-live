@@ -4,7 +4,7 @@ import { isCpu, runBoard, runLate, runLeague, runSummary, runTable } from './cor
 import { firstReport, resultsFeed, webhook } from './control.js';
 import { dispatchDaily, healthReport, weeklyReport } from './ops.js';
 import { flush } from './sender.js';
-import { alert, flushUndelivered, meter } from './store.js';
+import { alert, flushUndelivered, meter, tellOnce } from './store.js';
 import { isDry, tellOwner } from './telegram.js';
 import { watch } from './watch.js';
 
@@ -17,9 +17,9 @@ const io = { now: () => Date.now() / 1000, sleep: (ms) => new Promise((r) => set
 
 // Reached only through the Worker's binding to itself. Every call is a separate run with its own CPU limit.
 export class Runner extends WorkerEntrypoint {
-  league(league) {
+  league(league, since) {
     const { SELF } = this.env;
-    return runLeague(this.env, league, seconds(), { summary: (id) => SELF.summary(id), kick: (l) => this.env.SENDER.get(this.env.SENDER.idFromName(l)).kick(l), report: (id) => SELF.report(id) });
+    return runLeague(this.env, league, seconds(), { summary: (id) => SELF.summary(id), kick: (l) => this.env.SENDER.get(this.env.SENDER.idFromName(l)).kick(l), report: (id) => SELF.report(id) }, since);
   }
   summary(id) { return runSummary(this.env, id, seconds()); }
   async report(id) { await firstReport(this.env, id, await clock(this.env).usage(), seconds()); }
@@ -126,7 +126,7 @@ export class Clock extends DurableObject {
     if (!due.length && !table && !late && !mon.board.live) return;
     mon.minute = minute;
     for (const l of due) mon.last[l] = mon.seq = (mon.seq || 0) + 1;
-    const runs = await Promise.allSettled(due.map((l) => SELF.league(l)));
+    const runs = await Promise.allSettled(due.map((l) => SELF.league(l, mon.watch[l]?.live ? mon.watch[l].ok : 0)));
     let r = 0, w = 0, cpu = 0;
     const espn = {}, failed = [], clocks = {}, seen = {};
     const count = (u) => { r += u.r; w += u.w; };
@@ -186,7 +186,7 @@ export class Clock extends DurableObject {
     const alerts = [...failed, ...watch(mon.watch, seen, now, (usage?.errors || []).concat(failed.map(() => now)))];
     await this.ctx.storage.put('mon', mon);
     await this.record(r, w, espn, failed.length, cpu);
-    for (const [l, text] of alerts) await alert(this.env, l, text, seconds());
+    for (const [l, text, once] of alerts) await (once ? tellOnce(this.env, l, once, text, seconds()) : alert(this.env, l, text, seconds()));
   }
   kick(who) { return this.env.SENDER.get(this.env.SENDER.idFromName(who)).kick(who); }
 }

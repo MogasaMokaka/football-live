@@ -1,16 +1,25 @@
 // Fetches ESPN JSON and reduces it to the few fields the engine uses.
-const BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+// The second address is ESPN's own too, on other servers. It gives the same data (compared on 22 December 2026: boards,
+// tables and summaries), so the second try goes there: when one address blocks us, the other may not.
+const MAIN = 'https://site.api.espn.com', SPARE = 'https://site.web.api.espn.com';
+const BASE = `${MAIN}/apis/site/v2/sports/soccer`;
+const pause = () => new Promise((r) => setTimeout(r, 1000 + Math.random() * 2000)); // random, so the leagues do not all come back at once
 
-// fails: every failed try is added here, also when the second try works. quick: one short try only.
+// fails: every failed try is added here, also when the second try works. quick: one short try, and a second only after a
+// 403, which ESPN answers at once. Worst case 12 + 12 s, or a fast 403 + 3 + 12 s: always done before the next check (30 s).
 async function getText(url, fails = [], quick = false) {
-  let last;
-  for (let i = 0; i < (quick ? 1 : 2); i++) {
+  let last, blocked = false;
+  for (let i = 0; i < 2; i++) {
+    if (i && quick && !blocked) break;
+    if (blocked) await pause();
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(quick ? 9000 : 12000), headers: { accept: 'application/json' } });
+      const r = await fetch(i ? url.replace(MAIN, SPARE) : url, { signal: AbortSignal.timeout(quick ? (i ? 5000 : 9000) : 12000), headers: { accept: 'application/json' } });
       if (r.ok) return await r.text();
       last = new Error('ESPN HTTP ' + r.status);
+      blocked = r.status === 403;
       await r.body?.cancel();
     } catch (e) { last = new Error('ESPN ' + (e.name === 'TimeoutError' ? 'timeout' : e.message)); }
+    if (i) last.message += ' (second address)';
     fails.push(last.message);
   }
   throw last;
@@ -161,6 +170,6 @@ export async function fetchFixtures(league, day) {
 }
 // Filters out youth, women's, B, reserve, Olympic, or select sides from international friendlies.
 export const isNationalATeam = (name) => !/\b(U-?\d{2}|Under-\d+|Women|WNT|Olympic|XI|B|II|All[- ]Stars|Select|Legends|Reserves|Amateur|Futsal|Beach)\b/i.test(String(name || ''));
-export const fetchTable = async (league) => JSON.parse(await getText(`https://site.api.espn.com/apis/v2/sports/soccer/${league}/standings`));
+export const fetchTable = async (league) => JSON.parse(await getText(`${MAIN}/apis/v2/sports/soccer/${league}/standings`));
 export const fetchBoard = async (league, day, fails) => parseBoard(JSON.parse(await getText(`${BASE}/${league}/scoreboard?dates=${day}`, fails)));
 export const fetchSummary = async (league, id, withRosters, fails, quick) => readSummary(await getText(`${BASE}/${league}/summary?event=${id}`, fails, quick), withRosters);
