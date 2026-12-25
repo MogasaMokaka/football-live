@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import { cut, parseSummary, readSummary } from '../src/espn.js';
 const dir = new URL('../../data/samples/', import.meta.url);
+if (!fs.existsSync(dir)) { console.log('(skipped: no data/samples)'); process.exit(0); }
 const texts = fs.readdirSync(dir).filter((f) => /_summary_/.test(f)).map((f) => fs.readFileSync(new URL(f, dir), 'utf8'));
 let quick = 0;
 for (const t of texts) {

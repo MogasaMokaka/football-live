@@ -105,7 +105,7 @@ export function parseSummary(json) {
     events, plays, rosters, stats, shootout, ft90,
     pen: penScore.every((x) => x != null) ? penScore.map(Number) : null,
     statusName: c.status?.type?.name || '',
-    ht: ht.every((x) => x != null) ? ht.map(Number) : null,
+    ht: ht.every((x) => /^\d+$/.test(x ?? '')) ? ht.map(Number) : null,
     score: score.every((x) => /^\d+$/.test(x ?? '')) ? score.map(Number) : null,
   };
 }

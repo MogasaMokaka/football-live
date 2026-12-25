@@ -78,7 +78,19 @@ export async function healthReport(rawEnv, usage, now) {
   if ((r.ok || r.unknown) && newCodes.results.length) {
     try { await env.DB.prepare("DELETE FROM settings WHERE key LIKE 'newcode:%'").run(); } catch (e) { console.error('newcode cleanup failed:', e.message); }
   }
+  try { await pruneOldRows(env, now); } catch (e) { console.error('retention prune failed:', e.message); }
   return { ok: r.ok || !!r.unknown, error: r.error, usage: env.usage };
+}
+
+// Deletes stale audit/delivery logs without ever touching results, pinned tables, or in-flight/unknown rows.
+export async function pruneOldRows(env, now = Math.floor(Date.now() / 1000)) {
+  const cut30 = now - 30 * 86400, cut90 = now - 90 * 86400;
+  const iso90 = new Date(cut90 * 1000).toISOString();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM espn_log WHERE at < ?').bind(cut30),
+    env.DB.prepare('DELETE FROM sent_log WHERE time < ?').bind(iso90),
+    env.DB.prepare("DELETE FROM posted_events WHERE posted_at < ? AND event_key NOT LIKE 'table:%' AND status IN ('sent','merged','skipped','dropped','failed','dry')").bind(cut90),
+  ]);
 }
 
 // Weekly private summary: sent Monday ~07:45 EAT covering the previous 7 full UTC days.

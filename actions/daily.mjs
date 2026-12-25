@@ -17,8 +17,10 @@ const now = arg('--at') ? Math.floor(Date.parse(arg('--at')) / 1000) : Math.floo
 const FIRST_DAY = env.START_DAY || '00000000'; // nothing from before this match day is ever posted
 
 // --- time. A match day is ESPN's (US Eastern) day; it changes at 07:00 or 08:00 in Dar es Salaam.
+const shiftDay = (ymd, delta) => { const d = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8) + delta)); return d.toISOString().slice(0, 10).replace(/-/g, ''); };
 const dar = new Date((now + 3 * 3600) * 1000), hour = dar.getUTCHours() + dar.getUTCMinutes() / 60;
-const today = espnDay(now), yesterday = espnDay(now - 86400);
+const eatDate = dar.toISOString().slice(0, 10).replace(/-/g, '');
+const today = espnDay(now), yesterday = shiftDay(today, -1);
 
 // --- data
 const API = 'https://site.api.espn.com/apis';
@@ -143,8 +145,8 @@ for (const day of hour < 14 ? [yesterday, today] : [today]) {
     const html = nightResults(tg.key, day, list, table, nextRounds);
     return { html, cupCheck: cups.length ? { league: tg.key, games: list, cups } : null };
   });
-  // 00:30 belongs to the match day before, which lasts until 07:00 or 08:00.
-  const late = day === yesterday || hour >= 0.5 && hour < 8;
+  // 00:30 belongs to the match day before, which lasts until 07:00 (EDT) or 08:00 (EST) in EAT.
+  const late = day === yesterday || (hour >= 0.5 && eatDate !== today);
   add('A4', `A4:${day}`, 'general', null, async () => {
     const list = await all(day);
     return anyPlayed(list) && (late || await settled(list)) ? { html: dayResults(day, list), open: !list.every(finished) } : null;
@@ -223,9 +225,10 @@ async function send(p, html, label) {
   }
 }
 
-// The text is kept for audits. The post is out already, so a problem here must not count as a failed post.
+// The text is kept for audits. The post is out already, so a problem here must not count as a failed post; returns true on save.
 function keepText(key, html) {
-  try { sql(`UPDATE daily_posts SET text='${html.replace(/'/g, "''")}' WHERE post_key='${key}'`); } catch (e) { console.error(`${key}: text not saved: ${e.message}`); }
+  try { sql(`UPDATE daily_posts SET text='${html.replace(/'/g, "''")}' WHERE post_key='${key}'`); return true; }
+  catch (e) { console.error(`${key}: text not saved: ${e.message}`); return false; }
 }
 if (!prefix) await settle();
 for (const p of wanted) {
@@ -311,11 +314,20 @@ if (!only && !print) {
       if (!g || !finished(g)) continue;
       const chat_id = toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID;
       const stopped = await call(env, 'general', 'stopPoll', { chat_id, message_id: row.message_id });
-      if (!stopped.ok && !/poll has already been closed/i.test(stopped.error || '')) throw new Error(`stopPoll ${row.post_key}: ${stopped.error}`);
+      const alreadyClosed = !stopped.ok && /poll has already been closed/i.test(stopped.error || '');
+      if (!stopped.ok && !alreadyClosed) throw new Error(`stopPoll ${row.post_key}: ${stopped.error}`);
+      if (alreadyClosed && !stopped.result) {
+        const saved = keepText(row.post_key, JSON.stringify({ ...meta, closed: true }));
+        if (!saved) throw new Error(`keepText ${row.post_key}: failed to persist already-closed poll state`);
+        console.log(`${row.post_key}: already closed, state synced without duplicate reply`);
+        continue;
+      }
       const offGame = /POSTPONED|CANCEL|ABANDONED/.test(g.name || '');
       const res = offGame ? { text: '⚠️ Match not played\nThe poll is closed.', winIndex: null, total: Number(stopped.result?.total_voter_count || 0), pct: null } : pollResultText(meta, g.homeScore, g.awayScore, stopped.result);
-      await call(env, 'general', 'sendMessage', { chat_id, text: res.text, reply_parameters: { message_id: row.message_id, allow_sending_without_reply: true } });
-      keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
+      const sent = await call(env, 'general', 'sendMessage', { chat_id, text: res.text, reply_parameters: { message_id: row.message_id, allow_sending_without_reply: true } });
+      if (!sent.ok) throw new Error(`sendMessage ${row.post_key}: ${sent.error}`);
+      const saved = keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
+      if (!saved) throw new Error(`keepText ${row.post_key}: failed to mark poll closed after reply`);
       console.log(`${row.post_key}: closed (${res.text})`);
     }
   } catch (e) { problem({ key: 'poll:close' }, e); }

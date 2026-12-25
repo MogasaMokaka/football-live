@@ -41,7 +41,7 @@ export async function runLeague(rawEnv, league, now, calls, since = 0) {
     const [active, waiting] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM matches WHERE league=? AND status IN ('pre','live','ht','ft') AND kickoff_utc BETWEEN ? AND ?").bind(league, now - 5 * 3600, now + 75 * 60),
       shared
-        ? env.DB.prepare("SELECT DISTINCT league FROM posted_events WHERE league IN ('eng.1','esp.1','ita.1','ger.1','fra.1') AND status IN ('queued','sending','checking')")
+        ? env.DB.prepare("SELECT DISTINCT p.league FROM posted_events p JOIN matches m ON m.event_id = p.event_id WHERE m.league=? AND p.league IN ('eng.1','esp.1','ita.1','ger.1','fra.1') AND p.status IN ('queued','sending','checking')").bind(league)
         : env.DB.prepare("SELECT league FROM posted_events WHERE league=? AND status IN ('queued','sending','checking') LIMIT 1").bind(myBot),
     ]);
     let problem = null;

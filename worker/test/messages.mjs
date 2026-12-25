@@ -92,7 +92,11 @@ export async function build(root) {
   add('Daily fixtures (more than 3)', 'daily', P.fixtures('fra.1', '20261220', [day(lateGoal, { ...pre, venue: null, homeForm: '' }), ...fra], {}));
   const rows = [['Arsenal', 37], ['Man City', 31], ['Aston Villa', 30], ['Chelsea', 29], ['Liverpool', 28], ['Newcastle', 27], ['Brighton', 26], ['Everton', 25]].map(([name, pts], i) => ({ id: name === 'Chelsea' ? '363' : name === 'Aston Villa' ? '362' : String(9000 + i), name, code: name.slice(0, 3).toUpperCase(), rank: i + 1, p: 17, w: 9, d: 4, l: 4, gd: 12 - i, pts }));
   // Real standings for the tables; the short list above only decides the big game and the round-up.
-  const DATA = path.join(import.meta.dirname, '..', '..', 'data'), eplJson = JSON.parse(fs.readFileSync(path.join(DATA, 'samples', 'eng.1_standings.json'), 'utf8')), epl = T.parseTable(eplJson, 'eng.1');
+  const DATA = path.join(import.meta.dirname, '..', '..', 'data'), eplFile = path.join(DATA, 'samples', 'eng.1_standings.json');
+  const eplJson = fs.existsSync(eplFile)
+    ? JSON.parse(fs.readFileSync(eplFile, 'utf8'))
+    : { children: [{ standings: { entries: rows.map((r) => ({ team: { id: r.id, shortDisplayName: r.name, abbreviation: r.code }, stats: [{ name: 'rank', value: r.rank }, { name: 'gamesPlayed', value: r.p }, { name: 'wins', value: r.w }, { name: 'ties', value: r.d }, { name: 'losses', value: r.l }, { name: 'pointDifferential', value: r.gd }, { name: 'points', value: r.pts }] })) } }] };
+  const epl = T.parseTable(eplJson, 'eng.1');
   const uclFile = path.join(DATA, 'samples_upgrade', 'uefa_night', 'uefa.champions_standings.json');
   const ucl = fs.existsSync(uclFile) ? T.parseTable(JSON.parse(fs.readFileSync(uclFile, 'utf8')), 'uefa.champions') : Array.from({ length: 36 }, (_, i) => ({ ...rows[i % 8], id: String(i), rank: i + 1 }));
   const tables = { 'eng.1': rows }, preview = day(chelsea, pre), big = P.bigGame([preview], tables);

@@ -29,7 +29,7 @@ export async function search(env, who, { low, known, absent = [], budget = 5 }) 
   // The numbers after the newest one can still be given out, so they count only for this look.
   const ahead = Array.from({ length: AHEAD }, (_, i) => top + 1 + i);
   for (const id of [...gaps, ...ahead]) {
-    if (budget < (id > top ? top + AHEAD - id + 1 : 1)) return { result: found.length ? 'unclear' : 'more', absent: clear };
+    if (budget < (id > top ? top + AHEAD - id + 1 : 1)) return { result: 'more', absent: clear };
     budget--;
     const s = await sees(env, who, id);
     if (s === 'down') return { result: 'down', absent: clear };
