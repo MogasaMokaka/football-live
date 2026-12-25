@@ -65,29 +65,56 @@ export async function hashChat(chatId) {
   return [...new Uint8Array(buf)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const BLOCKED = new WeakMap(); // underlying DB -> Map<rateKey, win>
+const dbKey = (env) => env.DB?.raw || env.DB;
+
 // One counter per chat for typed commands and one (key "<hash>:b") for data-loading taps. Still only hashes.
+// Once blocked in a minute window, returns 'drop' with 0 D1 writes (and 0 reads on a warm isolate).
 async function checkRate(env, key, limit, now) {
-  const win = Math.floor(now / 60);
+  const win = Math.floor(now / 60), db = dbKey(env);
+  if (db && BLOCKED.get(db)?.get(key) === win) return { status: 'drop', firstInWin: false, prevCount: 0 };
+  const cur = await env.DB.prepare('SELECT win, count, warned FROM cmd_rate WHERE chat_hash=?').bind(key).first();
+  if (cur && cur.win === win && cur.count > limit && cur.warned) {
+    if (db) {
+      let m = BLOCKED.get(db);
+      if (!m) { m = new Map(); BLOCKED.set(db, m); }
+      if (m.size > 500) m.clear();
+      m.set(key, win);
+    }
+    return { status: 'drop', firstInWin: false, prevCount: 0 };
+  }
+  const prevCount = cur && cur.win !== win ? Math.min(cur.count || 0, limit) : 0;
   const row = await env.DB.prepare(`INSERT INTO cmd_rate (chat_hash, win, count, warned) VALUES (?, ?, 1, 0)
     ON CONFLICT (chat_hash) DO UPDATE SET
       count = CASE WHEN cmd_rate.win = excluded.win THEN cmd_rate.count + 1 ELSE 1 END,
-      warned = CASE WHEN cmd_rate.win = excluded.win THEN cmd_rate.warned ELSE 0 END,
+      warned = CASE WHEN cmd_rate.win = excluded.win THEN (CASE WHEN cmd_rate.count >= ? THEN 1 ELSE cmd_rate.warned END) ELSE 0 END,
       win = excluded.win
-    RETURNING count, warned`).bind(key, win).first();
-  if (!row || row.count <= limit) return 'ok';
-  if (!row.warned) {
-    await env.DB.prepare('UPDATE cmd_rate SET warned=1 WHERE chat_hash=?').bind(key).run();
-    return 'warn';
+    RETURNING count, warned`).bind(key, win, limit).first();
+  if (!row || row.count <= limit) return { status: 'ok', firstInWin: !row || row.count === 1, prevCount };
+  if (db) {
+    let m = BLOCKED.get(db);
+    if (!m) { m = new Map(); BLOCKED.set(db, m); }
+    if (m.size > 500) m.clear();
+    m.set(key, win);
   }
-  return 'drop';
+  return { status: row.count === limit + 1 ? 'warn' : 'drop', firstInWin: false, prevCount: 0 };
 }
 
-async function recordUsage(env, hash, now) {
+// Batched per-minute usage stats: at most 1 cmd_users write/min per user and 1 cmd_stats write/min per bucket.
+async function recordUsage(env, hash, now, delta = 1) {
   const day = new Date(now * 1000).toISOString().slice(0, 10);
+  const minStart = Math.floor(now / 60) * 60;
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO cmd_users (chat_hash, first_at, last_at, count) VALUES (?, ?, ?, 1) ON CONFLICT (chat_hash) DO UPDATE SET last_at=excluded.last_at, count=count+1').bind(hash, now, now),
-    env.DB.prepare('INSERT INTO cmd_stats (day, count) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET count=count+1').bind(day),
+    env.DB.prepare('INSERT INTO cmd_users (chat_hash, first_at, last_at, count) VALUES (?, ?, ?, ?) ON CONFLICT (chat_hash) DO UPDATE SET last_at=excluded.last_at, count=count+excluded.count WHERE last_at<?')
+      .bind(hash, now, now, delta, minStart),
+    env.DB.prepare('INSERT INTO cmd_stats (day, count) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET count=count+excluded.count')
+      .bind(day, delta),
   ]);
+}
+async function recordOwnerUsage(env, hash, now) {
+  const minStart = Math.floor(now / 60) * 60;
+  const cur = await env.DB.prepare('SELECT last_at FROM cmd_users WHERE chat_hash=?').bind(hash).first();
+  if (!cur || cur.last_at < minStart) await recordUsage(env, hash, now, 1);
 }
 
 const sendText = (env, chat_id, text, extra = {}) => call(env, 'general', 'sendMessage', { chat_id, text: text.slice(0, 4000), parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
@@ -347,13 +374,15 @@ const safeRender = (env, data, opts) => render(env, data, opts).catch((e) => {
 // A button tap. answer(text) answers the callback query (once): with a short notice when the chat is going too fast.
 export async function handleCallback(env, chatId, messageId, data, { isOwner, now, status, answer = async () => {} }) {
   const d = normalize(data);
-  if (loadsData(d)) {
+  if (loadsData(d) && (d !== 'm:st' || isOwner)) {
     const hash = await hashChat(chatId);
     if (!isOwner) {
       const rate = await checkRate(env, `${hash}:b`, TAP_LIMIT, now);
-      if (rate !== 'ok') { await answer(rate === 'warn' ? `⏳ Slow down a bit: up to ${TAP_LIMIT} taps per minute.` : ''); return; }
+      if (rate.status !== 'ok') { await answer(rate.status === 'warn' ? `⏳ Slow down a bit: up to ${TAP_LIMIT} taps per minute.` : ''); return; }
+      if (rate.firstInWin) await recordUsage(env, hash, now, 1 + Math.max(0, rate.prevCount - 1));
+    } else {
+      await recordOwnerUsage(env, hash, now);
     }
-    await recordUsage(env, hash, now);
   }
   await answer('');
   const view = await safeRender(env, d, { isOwner, now, status });
@@ -386,14 +415,18 @@ export function commandRoute(cmd, arg) {
 }
 
 export async function handleMember(env, chatId, cmd, arg, isOwner, now, status) {
-  const hash = await hashChat(chatId);
-  if (!isOwner) {
-    const rate = await checkRate(env, hash, RATE_LIMIT, now);
-    if (rate === 'drop') return;
-    if (rate === 'warn') { await sendText(env, chatId, `⏳ Slow down a bit: up to ${RATE_LIMIT} commands per minute.`); return; }
-  }
-  await recordUsage(env, hash, now);
   const { data, note } = commandRoute(cmd, arg);
+  if (loadsData(data)) {
+    const hash = await hashChat(chatId);
+    if (!isOwner) {
+      const rate = await checkRate(env, hash, RATE_LIMIT, now);
+      if (rate.status === 'drop') return;
+      if (rate.status === 'warn') { await sendText(env, chatId, `⏳ Slow down a bit: up to ${RATE_LIMIT} commands per minute.`); return; }
+      if (rate.firstInWin) await recordUsage(env, hash, now, 1 + Math.max(0, rate.prevCount - 1));
+    } else {
+      await recordOwnerUsage(env, hash, now);
+    }
+  }
   const view = await safeRender(env, data, { isOwner, now, status, note });
   await sendRich(env, chatId, view.html, { reply_markup: view.reply_markup });
 }

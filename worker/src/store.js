@@ -12,7 +12,7 @@ export function meter(env) {
   const usage = { r: 0, w: 0, general: 0, bots: [] }; // general: messages queued for the General bot; bots: sender queues to wake
   const add = (x) => { usage.r += x.meta?.rows_read || 0; usage.w += x.meta?.rows_written || 0; return x; };
   const wrap = (s) => ({ raw: s, bind: (...a) => wrap(s.bind(...a)), all: async () => add(await s.all()), run: async () => add(await s.run()), first: async () => add(await s.all()).results[0] ?? null });
-  return { ...env, usage, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: async (l) => (await env.DB.batch(l.map((x) => x.raw))).map(add) } };
+  return { ...env, usage, DB: { raw: env.DB?.raw || env.DB, prepare: (q) => wrap(env.DB.prepare(q)), batch: async (l) => (await env.DB.batch(l.map((x) => x.raw))).map(add) } };
 }
 
 // Lower number = sent first.

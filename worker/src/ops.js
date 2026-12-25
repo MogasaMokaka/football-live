@@ -76,7 +76,7 @@ export async function healthReport(rawEnv, usage, now) {
     '', 'GitHub runs:', ...runs, ...expiry, ...codeBlock,
   ].join('\n'), now);
   if ((r.ok || r.unknown) && newCodes.results.length) {
-    await env.DB.prepare(`DELETE FROM settings WHERE key IN (${newCodes.results.map(() => '?').join(',')})`).bind(...newCodes.results.map((x) => x.key)).run();
+    try { await env.DB.prepare("DELETE FROM settings WHERE key LIKE 'newcode:%'").run(); } catch (e) { console.error('newcode cleanup failed:', e.message); }
   }
   return { ok: r.ok || !!r.unknown, error: r.error, usage: env.usage };
 }

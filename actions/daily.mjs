@@ -186,7 +186,7 @@ const bodyOf = (html) => ({ rich_message: { html } });
 const prefix = only || dry ? 'preview:' : '';
 const wanted = posts.filter((p) => p.key.slice(-8) >= FIRST_DAY || only);
 let known = { done: new Set(), open: new Map(), paused: false, topics: {} };
-if (!only) {
+if (!only && wanted.length) {
   const [rows, set] = sql(`SELECT post_key, message_id FROM daily_posts WHERE post_key IN (${wanted.flatMap((p) => [p.key, `${p.key}:open`]).map((k) => `'${prefix}${k}'`).join(',')}); SELECT key, value FROM settings WHERE key='paused' OR key LIKE 'topic:%:main'`);
   known = { done: new Set(rows.map((r) => r.post_key)), open: new Map(rows.map((r) => [r.post_key, r.message_id])), paused: set.some((s) => s.key === 'paused' && s.value === '1'), topics: Object.fromEntries(set.map((s) => [s.key, Number(s.value)])) };
 }
@@ -195,6 +195,7 @@ if (known.paused) { console.log('paused: nothing is posted, the next run after /
 // Posts from an earlier run that Telegram never confirmed (claimed, with a text, but without a message ID). The bot looks for
 // them in the group: not there = made and sent again below, there = saved, unclear = left alone (message ID 0).
 async function settle() {
+  if (!wanted.length) return;
   const [open] = sql(`SELECT post_key, bot, posted_at, text FROM daily_posts WHERE message_id IS NULL AND text IS NOT NULL AND posted_at<${now - 120} AND post_key IN (${wanted.map((p) => `'${p.key}'`).join(',')})`);
   for (const x of open) {
     const p = { key: x.post_key }, at = (q) => q.replaceAll('?1', x.posted_at);

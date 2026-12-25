@@ -77,8 +77,9 @@ export function halfTime(m, S) {
 }
 export function fullTime(m, S) {
   const items = [...S.goals.filter((g) => !g.off).map((g) => goalLine(m, g)), ...S.reds.filter((r) => !r.off).map((r) => redLine(m, r))];
-  const aet = S.aet || (S.et && !S.pen) ? ' (AET)' : '', facts = [];
-  if (S.pen && (S.pen[0] || S.pen[1])) facts.push(`🎯 <b>${esc(teamName(m, S.pen[0] >= S.pen[1] ? 'home' : 'away'))}</b> won ${Math.max(...S.pen)}–${Math.min(...S.pen)} on penalties`);
+  const hasPen = !!(S.pen && S.pen[0] !== S.pen[1]);
+  const aet = S.aet || (S.et && !hasPen && !S.pen) ? ' (AET)' : '', facts = [];
+  if (hasPen) facts.push(`🎯 <b>${esc(teamName(m, S.pen[0] > S.pen[1] ? 'home' : 'away'))}</b> won ${Math.max(...S.pen)}–${Math.min(...S.pen)} on penalties`);
   if ((S.et || S.aet) && S.ft90) facts.push(`After 90 minutes: ${S.ft90[0]}–${S.ft90[1]}`);
   if (S.ht) facts.push(`Half-time: ${S.ht[0]}–${S.ht[1]}`);
   let s = `<h3>🏁 Full-time${aet}: ${title(m)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(items, facts)}`;
@@ -129,8 +130,8 @@ export function big(m, S, type, x) {
   const name = (t) => esc(teamName(m, t)), league = generalName(m.league);
   if (type === 'upset') {
     const other = x.t === 'home' ? 'away' : 'home';
-    const pen = S.pen ? ` (${Math.max(...S.pen)}–${Math.min(...S.pen)} on pens)` : '';
-    return `<b>🔥 Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\nFull-time: ${title(m)}${pen}\n${league}`;
+    const pen = S.pen && S.pen[0] !== S.pen[1] ? ` (${Math.max(...S.pen)}–${Math.min(...S.pen)} on pens)` : '';
+    return `<b>🔥 Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\nFull-time: ${title(m)}${aggText(m)}${pen}\n${league}`;
   }
   if (type === 'shootout') {
     const hi = Math.max(...S.pen), lo = Math.min(...S.pen);
@@ -158,7 +159,7 @@ export function board(games, clocks, now) {
     if (g.status === 'pre') return `${hhmm(g.kickoff_utc)} ${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}`;
     if (g.status === 'off') return `${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}: not played`;
     const st = typeof g.state === 'string' ? JSON.parse(g.state || '{}') : (g.state || {});
-    const fin = st.pen ? ` (${st.pen[0]}–${st.pen[1]} pens)` : st.aet ? ' (AET)' : over ? '' : ' (FT)';
+    const fin = st.pen && st.pen[0] !== st.pen[1] ? ` (${st.pen[0]}–${st.pen[1]} pens)` : st.aet ? ' (AET)' : over ? '' : ' (FT)';
     const state = g.status === 'ht' ? ' (HT)' : g.status === 'live' ? ` (${clocks[g.event_id] || g.clock || 'live'})` : fin;
     return `${title(g)}${state}`;
   };

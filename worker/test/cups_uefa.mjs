@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resultsFeed, status } from '../src/control.js';
-import { applyBoard, applySummary, fresh } from '../src/engine.js';
+import { applyBoard, applySummary, fresh, pickSummaries, reserve } from '../src/engine.js';
 import { isNationalATeam, parseBoard, readSummary } from '../src/espn.js';
 import * as F from '../src/format.js';
 import { healthReport } from '../src/ops.js';
@@ -196,3 +196,150 @@ await test('Phase 6: /results default vs ?all=1, competition field, /status bot 
   assert.match(F.big(ucl, ucl.state, 'late', { t: 'home', name: 'Saka', d: "88'", s: [2, 1] }), /🏆 Champions League/);
   assert.match(F.big(ucl, { ...ucl.state, pen: [4, 3] }, 'shootout', { t: 'home' }), /🏆 Champions League/);
 });
+
+await test('Phase 1: straight-to-penalties cup has no ET, no AET, no After 90 minutes', async () => {
+  const m = baseMatch({ league: 'eng.league_cup' }), now = 1_800_000_000;
+  applyBoard(m, baseEv({ name: 'STATUS_FIRST_HALF', state: 'in', period: 1 }), now);
+  applyBoard(m, baseEv({ name: 'STATUS_SECOND_HALF', state: 'in', period: 2, clock: 5400, display: "90'", homeScore: 1, awayScore: 1 }), now + 6000);
+  const opsEnd = applyBoard(m, baseEv({ name: 'STATUS_END_OF_REGULATION', state: 'in', period: 2, clock: 5400, display: '90\'', homeScore: 1, awayScore: 1 }), now + 6100);
+  assert.ok(!opsEnd.some((o) => o.kind === 'et_start' || o.kind === 'et_ht'));
+  assert.ok(!m.state.et);
+  const opsPen = applyBoard(m, baseEv({ name: 'STATUS_SHOOTOUT', state: 'in', period: 5, clock: 5400, display: 'PEN', homeScore: 1, awayScore: 1 }), now + 6300);
+  assert.ok(opsPen.some((o) => o.kind === 'pen_start'));
+  assert.ok(!opsPen.some((o) => o.kind === 'et_start' || o.kind === 'et_ht'));
+  assert.ok(!m.state.et, 'period 5 must not set S.et');
+  applyBoard(m, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, clock: 5400, display: 'FT-Pens', homeScore: 1, awayScore: 1, pen: [4, 3] }), now + 6800);
+  assert.ok(!m.state.et && !m.state.aet);
+  const { ops: ftOps } = applySummary(m, { events: [], plays: [], rosters: {}, stats: { home: { possessionPct: 50 }, away: { possessionPct: 50 } }, shootout: [], pen: [4, 3], statusName: 'STATUS_FINAL_PEN' }, now + 6810);
+  const ft = ftOps.find((o) => o.kind === 'fulltime');
+  assert.ok(ft, 'full-time posted');
+  assert.ok(!ft.text.includes('(AET)'), 'no AET on straight-to-pens');
+  assert.ok(!ft.text.includes('After 90 minutes'), 'no After 90 minutes on straight-to-pens');
+  assert.match(ft.text, /Arsenal<\/b> won 4–3 on penalties/);
+  assert.ok(ftOps.some((o) => o.kind === 'big' && /Shootout drama! Arsenal win 4–3 on penalties/.test(o.text)));
+});
+
+await test('Phase 1: ET + penalties tie keeps ET info and missed ET does not record 120-min score as ft90', async () => {
+  // ET + pens watched normally
+  const m = baseMatch({ league: 'eng.fa' }), now = 1_800_000_000;
+  applyBoard(m, baseEv({ name: 'STATUS_FIRST_HALF', state: 'in', period: 1 }), now);
+  applyBoard(m, baseEv({ name: 'STATUS_FIRST_HALF_EXTRA_TIME', state: 'in', period: 3, clock: 5400, display: "90'", homeScore: 1, awayScore: 1 }), now + 6500);
+  assert.deepEqual(m.state.ft90, [1, 1]);
+  applyBoard(m, baseEv({ name: 'STATUS_HALFTIME_ET', state: 'in', period: 3, clock: 6300, display: 'ET HT', homeScore: 2, awayScore: 2 }), now + 7500);
+  applyBoard(m, baseEv({ name: 'STATUS_SHOOTOUT', state: 'in', period: 5, clock: 7200, display: 'PEN', homeScore: 2, awayScore: 2 }), now + 8500);
+  applyBoard(m, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, clock: 7200, display: 'FT-Pens', homeScore: 2, awayScore: 2, pen: [5, 4] }), now + 9000);
+  const { ops } = applySummary(m, { events: [], plays: [], rosters: {}, stats: { home: { possessionPct: 50 }, away: { possessionPct: 50 } }, shootout: [], pen: [5, 4], statusName: 'STATUS_FINAL_PEN' }, now + 9010);
+  const ft = ops.find((o) => o.kind === 'fulltime');
+  assert.ok(ft && !ft.text.includes('(AET)') && ft.text.includes('won 5–4 on penalties') && ft.text.includes('After 90 minutes: 1–1'));
+
+  // Missed ET (first seen in period 4 with 2-1 score): must NOT record [2, 1] as ft90
+  const m2 = baseMatch({ league: 'eng.fa', status: 'live', home_score: 1, away_score: 1 });
+  applyBoard(m2, baseEv({ name: 'STATUS_SECOND_HALF_EXTRA_TIME', state: 'in', period: 4, clock: 6900, display: "115'", homeScore: 2, awayScore: 1 }), now + 8200);
+  assert.equal(m2.state.et, 1);
+  assert.equal(m2.state.ft90, undefined, 'must not record 120-min score as ft90 when ET was missed');
+  applyBoard(m2, baseEv({ name: 'STATUS_FINAL_AET', state: 'post', period: 4, clock: 7200, display: 'AET', homeScore: 2, awayScore: 1 }), now + 8800);
+  assert.equal(m2.state.ft90, undefined);
+  const { ops: ops2 } = applySummary(m2, { events: [], plays: [], rosters: {}, stats: {}, shootout: [], ft90: [1, 1], statusName: 'STATUS_FINAL_AET' }, now + 8810);
+  assert.match(ops2.find((o) => o.kind === 'fulltime').text, /After 90 minutes: 1–1/);
+});
+
+await test('Phase 1: finished STATUS_FINAL_PEN match polled for 1 hour stays cool, no extra summaries, no late pen_start', async () => {
+  // First seen directly as STATUS_FINAL_PEN (shootout missed), with 1-1 goals already known
+  const now = 1_800_000_000;
+  const details = [
+    { goal: true, red: false, t: 'home', id: 'p1', name: 'Saka', v: 1200, d: "20'", og: 0, pen: 0 },
+    { goal: true, red: false, t: 'away', id: 'p2', name: 'Summerville', v: 3600, d: "60'", og: 0, pen: 0 },
+  ];
+  const events = [
+    { goal: true, type: 'Goal', t: 'home', v: 1200, d: "20'", people: [{ id: 'p1', name: 'Saka' }, { id: 'a1', name: 'Odegaard' }], text: '' },
+    { goal: true, type: 'Goal', t: 'away', v: 3600, d: "60'", people: [{ id: 'p2', name: 'Summerville' }, { id: 'a2', name: 'Piroe' }], text: '' },
+  ];
+  const m = baseMatch({
+    league: 'eng.league_cup', kickoff_utc: now - 7500, status: 'live', home_score: 1, away_score: 1,
+    state: fresh({ n: 2, goals: [{ n: 1, t: 'home', id: 'p1', name: 'Saka', v: 1200, d: "20'", og: 0, pen: 0, s: [1, 0], k: now - 5000, as: 'Odegaard' }, { n: 2, t: 'away', id: 'p2', name: 'Summerville', v: 3600, d: "60'", og: 0, pen: 0, s: [1, 1], k: now - 2000, as: 'Piroe' }] }),
+  });
+  const ops0 = applyBoard(m, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, clock: 5400, display: 'FT-Pens', homeScore: 1, awayScore: 1, pen: [4, 3], details }), now);
+  assert.ok(!ops0.some((o) => o.kind === 'pen_start'), 'never post PENALTY SHOOTOUT after FT');
+  assert.equal(m.status, 'ft');
+  let summaries = 0, latePosts = [];
+  for (let s = 30; s <= 3600; s += 30) {
+    const t = now + s;
+    if (m.status === 'done') continue;
+    const bOps = applyBoard(m, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, clock: 5400, display: 'FT-Pens', homeScore: 1, awayScore: 1, pen: [4, 3], details }), t);
+    latePosts.push(...bOps.filter((o) => o.action === 'post'));
+    if (pickSummaries([m], t).length) {
+      summaries++;
+      reserve(m, t);
+      const { ops } = applySummary(m, { events, plays: [], rosters: {}, stats: { home: { possessionPct: 55 }, away: { possessionPct: 45 } }, shootout: [], pen: [4, 3], statusName: 'STATUS_FINAL_PEN' }, t);
+      latePosts.push(...ops.filter((o) => o.action === 'post' && o.kind !== 'fulltime' && o.kind !== 'big'));
+    }
+  }
+  assert.equal(m.status, 'done', 'match transitions to done');
+  assert.equal(summaries, 2, `only FT summary + 12-min final check (got ${summaries})`);
+  assert.deepEqual(latePosts, [], 'no late pen_start or stray posts over 1 hour');
+});
+
+await test('Phase 1: lagging shootout kick list never produces "won 3–3 on penalties"', async () => {
+  const now = 1_800_000_000;
+  const kicks6 = [
+    { id: '1', t: 'home', name: 'A1', n: 1, ok: true }, { id: '2', t: 'away', name: 'B1', n: 1, ok: true },
+    { id: '3', t: 'home', name: 'A2', n: 2, ok: true }, { id: '4', t: 'away', name: 'B2', n: 2, ok: true },
+    { id: '5', t: 'home', name: 'A3', n: 3, ok: true }, { id: '6', t: 'away', name: 'B3', n: 3, ok: true },
+  ];
+  // Authoritative pen is [4, 3] on board & summary while shootout list lags at 3-3
+  const m = baseMatch({ league: 'eng.fa', kickoff_utc: now - 9000, status: 'live', home_score: 1, away_score: 1, state: fresh({ penStart: 1 }) });
+  applyBoard(m, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, homeScore: 1, awayScore: 1, pen: [4, 3] }), now);
+  const { ops } = applySummary(m, { events: [], plays: [], rosters: {}, stats: {}, shootout: kicks6, pen: [4, 3], statusName: 'STATUS_FINAL_PEN' }, now + 10);
+  assert.deepEqual(m.state.pen, [4, 3]);
+  const ft = ops.find((o) => o.kind === 'fulltime');
+  assert.match(ft.text, /won 4–3 on penalties/);
+  assert.ok(!ft.text.includes('3–3'));
+  assert.match(ops.find((o) => o.kind === 'big').text, /win 4–3 on penalties/);
+
+  // Even if authoritative s.pen is null on summary, existing board S.pen [4, 3] must not be overwritten by lagging [3, 3]
+  const m2 = baseMatch({ league: 'eng.fa', kickoff_utc: now - 9000, status: 'live', home_score: 1, away_score: 1, state: fresh({ penStart: 1 }) });
+  applyBoard(m2, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, homeScore: 1, awayScore: 1, pen: [4, 3] }), now);
+  const { ops: ops2 } = applySummary(m2, { events: [], plays: [], rosters: {}, stats: {}, shootout: kicks6, pen: null, statusName: 'STATUS_FINAL_PEN' }, now + 10);
+  assert.deepEqual(m2.state.pen, [4, 3]);
+  assert.match(ops2.find((o) => o.kind === 'fulltime').text, /won 4–3 on penalties/);
+
+  // If neither board nor summary has non-tied pen yet (only tied 3-3 kicks), never print "won 3–3 on penalties", then edit once 4-3 arrives
+  const m3 = baseMatch({ league: 'eng.fa', kickoff_utc: now - 9000, status: 'live', home_score: 1, away_score: 1, state: fresh({ penStart: 1 }) });
+  applyBoard(m3, baseEv({ name: 'STATUS_FINAL_PEN', state: 'post', period: 5, homeScore: 1, awayScore: 1, pen: null }), now);
+  const { ops: ops3a } = applySummary(m3, { events: [], plays: [], rosters: {}, stats: {}, shootout: kicks6, pen: null, statusName: 'STATUS_FINAL_PEN' }, now + 10);
+  assert.ok(!ops3a.find((o) => o.kind === 'fulltime').text.includes('on penalties'));
+  assert.ok(!ops3a.some((o) => o.kind === 'big'));
+  const { ops: ops3b } = applySummary(m3, { events: [], plays: [], rosters: {}, stats: {}, shootout: [...kicks6, { id: '7', t: 'home', name: 'A4', n: 4, ok: true }], pen: [4, 3], statusName: 'STATUS_FINAL_PEN' }, now + 40);
+  assert.match(ops3b.find((o) => o.kind === 'fulltime_edit').text, /won 4–3 on penalties/);
+  assert.match(ops3b.find((o) => o.kind === 'big').text, /win 4–3 on penalties/);
+});
+
+await test('Phase 1: two-legged cup tie upsets (no knockout after leg 1; leg 2 uses aggregate and penalties)', async () => {
+  const now = 1_800_006_000;
+  // Leg 1: lower-tier Leeds (away, top=false) beats Arsenal (home, top=true) 0-2 -> NO knockout claim
+  const leg1 = baseMatch({ league: 'eng.league_cup', status: 'live', home_score: 0, away_score: 2, state: fresh({ top: [true, false], ht: [0, 1] }) });
+  applyBoard(leg1, baseEv({ state: 'post', name: 'STATUS_FULL_TIME', homeScore: 0, awayScore: 2, leg: 1 }), now);
+  const { ops: o1 } = applySummary(leg1, { events: [], plays: [], rosters: {}, stats: {}, shootout: [] }, now + 10);
+  assert.ok(!o1.some((o) => o.kind === 'big' && /Cup upset|knock out/.test(o.text)), 'no knockout claim after leg 1');
+
+  // Leg 2: lower-tier Leeds (home, top=false) wins 1-0 on the night, but loses 1-3 on aggregate -> NO upset
+  const leg2LoseAgg = baseMatch({ league: 'eng.league_cup', status: 'live', home_score: 1, away_score: 0, state: fresh({ top: [false, true], ht: [0, 0] }), home: 'Leeds United', home_short: 'Leeds', away: 'Arsenal', away_short: 'Arsenal' });
+  applyBoard(leg2LoseAgg, baseEv({ state: 'post', name: 'STATUS_FULL_TIME', homeShort: 'Leeds', awayShort: 'Arsenal', homeScore: 1, awayScore: 0, leg: 2, agg: [1, 3] }), now);
+  const { ops: o2 } = applySummary(leg2LoseAgg, { events: [], plays: [], rosters: {}, stats: {}, shootout: [] }, now + 10);
+  assert.ok(!o2.some((o) => o.kind === 'big' && /Cup upset/.test(o.text)), 'no upset when losing on aggregate');
+
+  // Leg 2: lower-tier Leeds (home, top=false) loses 0-1 on the night, but wins 2-1 on aggregate -> UPSET!
+  const leg2WinAgg = baseMatch({ league: 'eng.league_cup', status: 'live', home_score: 0, away_score: 1, state: fresh({ top: [false, true], ht: [0, 0] }), home: 'Leeds United', home_short: 'Leeds', away: 'Arsenal', away_short: 'Arsenal' });
+  applyBoard(leg2WinAgg, baseEv({ state: 'post', name: 'STATUS_FULL_TIME', homeShort: 'Leeds', awayShort: 'Arsenal', homeScore: 0, awayScore: 1, leg: 2, agg: [2, 1] }), now);
+  const { ops: o3 } = applySummary(leg2WinAgg, { events: [], plays: [], rosters: {}, stats: {}, shootout: [] }, now + 10);
+  const u3 = o3.find((o) => o.kind === 'big' && /Cup upset/.test(o.text));
+  assert.ok(u3 && u3.text.includes('Leeds knock out Arsenal') && u3.text.includes('(agg 2–1)'));
+
+  // Leg 2: aggregate tied 2-2, lower-tier Leeds wins 4-3 on penalties -> UPSET!
+  const leg2Pen = baseMatch({ league: 'eng.league_cup', status: 'live', home_score: 0, away_score: 1, state: fresh({ top: [false, true], ht: [0, 0], penStart: 1 }), home: 'Leeds United', home_short: 'Leeds', away: 'Arsenal', away_short: 'Arsenal' });
+  applyBoard(leg2Pen, baseEv({ state: 'post', name: 'STATUS_FINAL_PEN', period: 5, homeShort: 'Leeds', awayShort: 'Arsenal', homeScore: 0, awayScore: 1, leg: 2, agg: [2, 2], pen: [4, 3] }), now);
+  const { ops: o4 } = applySummary(leg2Pen, { events: [], plays: [], rosters: {}, stats: {}, shootout: [], pen: [4, 3] }, now + 10);
+  const u4 = o4.find((o) => o.kind === 'big' && /Cup upset/.test(o.text));
+  assert.ok(u4 && u4.text.includes('Leeds knock out Arsenal') && u4.text.includes('(4–3 on pens)'));
+});
+

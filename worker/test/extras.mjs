@@ -35,13 +35,14 @@ await test('member commands: /help visibility, /live, /next, /table, /topscorers
   const env = { DB: fakeD1(), DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET };
   const say = (chatId, text, extra = {}) => webhook(req({ message: { text, chat: { id: chatId, type: 'private' }, from: { id: chatId }, ...extra } }), env, async () => null, now);
 
-  // /help opens the main menu; ⚙️ Status only for the owner
+  // /help opens the main menu; ⚙️ Status only for the owner; neither writes to D1
   const kb = () => tg.calls.at(-1).reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
   await say(101, '/help');
   assert.match(tg.calls.at(-1).text, /Football Live/);
   assert.ok(kb().includes('lv:all') && !kb().includes('m:st'));
   await say(42, '/help');
   assert.ok(kb().includes('m:st'));
+  assert.equal(env.DB.raw.prepare('SELECT count(*) AS c FROM cmd_users').get().c, 0, '/help must not write to cmd_users');
 
   // Non-owner /pause silently ignored; group & bot ignored
   const before = tg.calls.length;
@@ -61,6 +62,7 @@ await test('member commands: /help visibility, /live, /next, /table, /topscorers
   env.DB.raw.prepare("INSERT INTO matches (event_id, league, home, away, home_short, away_short, kickoff_utc, status, updated_at) VALUES ('2','eng.fa','Arsenal','Leeds','Arsenal','Leeds',?,'pre',0)").run(now + 7200);
   await say(101, '/live');
   assert.match(tg.calls.at(-1).text, /🏆 Champions League[\s\S]*Real Madrid <b>2–1<\/b> PSG/);
+  await say(42, '/live');
   await say(101, '/next');
   assert.match(tg.calls.at(-1).text, /Arsenal vs Leeds.*🏆 FA Cup/);
 
@@ -281,3 +283,162 @@ await test('topscorers: 4-category Rich Message navigation, full names, numeric 
     }
   }
 });
+
+// Enforce D1's real 100-bound-parameter limit per SQL statement on a fakeD1 instance.
+function limitParams(db, max = 100) {
+  const wrap = (stmt) => ({
+    ...stmt,
+    bind: (...args) => {
+      assert.ok(args.length <= max, `D1 100-param limit exceeded: ${args.length} params`);
+      return wrap(stmt.bind(...args));
+    },
+  });
+  return { raw: db.raw, prepare: (q) => wrap(db.prepare(q)), batch: (l) => db.batch(l) };
+}
+
+await test('Phase 2: healthReport deletes 300 newcode:* rows in one LIKE query and survives cleanup failure', async () => {
+  const { healthReport } = await import('../src/ops.js');
+  const now = 1_800_000_000;
+  const tg = fakeTelegram(() => now);
+  globalThis.fetch = async (u, i) => new Response(JSON.stringify(tg.handle(u, JSON.parse(i.body))));
+  const rawDb = fakeD1();
+  const db = limitParams(rawDb, 100);
+  for (let i = 0; i < 300; i++) {
+    rawDb.raw.prepare('INSERT INTO settings VALUES (?, ?)').run(`newcode:${1000 + i}`, JSON.stringify({ name: `Club ${i}`, code: `C${String(i).padStart(2, '0')}`, league: 'fra.coupe_de_france' }));
+  }
+  const env = { DB: db, DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER', TG_TOKEN_GENERAL: 'G' };
+  const res = await healthReport(env, null, now);
+  assert.equal(res.ok, true);
+  assert.match(tg.owner.at(-1), /New auto team codes \(300\):[\s\S]*and 280 more/);
+  assert.equal(rawDb.raw.prepare("SELECT count(*) AS c FROM settings WHERE key LIKE 'newcode:%'").get().c, 0);
+
+  // If the cleanup DELETE throws, healthReport STILL returns ok: true so Clock marks health sent today.
+  rawDb.raw.prepare('INSERT INTO settings VALUES (?, ?)').run('newcode:999', JSON.stringify({ name: 'Test FC', code: 'TST', league: 'eng.fa' }));
+  const origPrepare = db.prepare.bind(db);
+  db.prepare = (q) => (/DELETE FROM settings WHERE key LIKE/.test(q) ? { run: async () => { throw new Error('D1 transient failure'); } } : origPrepare(q));
+  const res2 = await healthReport(env, null, now);
+  assert.equal(res2.ok, true, 'cleanup failure must never cause repeated health reports');
+});
+
+await test('Phase 2: refreshFixtures chunks >100 shared competition fixtures to stay under D1 100-param limit', async () => {
+  const { runLeague } = await import('../src/core.js');
+  const now = 1_800_000_000;
+  const rawDb = fakeD1();
+  const db = limitParams(rawDb, 100);
+  const events = Array.from({ length: 150 }, (_, i) => ({
+    id: String(50000 + i),
+    date: new Date((now + 7200 + i * 60) * 1000).toISOString(),
+    status: { type: { name: 'STATUS_SCHEDULED', state: 'pre' }, period: 0, clock: 0, displayClock: '' },
+    competitions: [{
+      competitors: [
+        { homeAway: 'home', score: '0', team: { id: String(1000 + i * 2), displayName: `Country A${i}`, shortDisplayName: `A${i}`, abbreviation: `A${i}` } },
+        { homeAway: 'away', score: '0', team: { id: String(1001 + i * 2), displayName: `Country B${i}`, shortDisplayName: `B${i}`, abbreviation: `B${i}` } },
+      ],
+    }],
+  }));
+  globalThis.fetch = async () => new Response(JSON.stringify({ events, leagues: [{ calendar: [] }] }));
+  const env = { DB: db, DRY_RUN: 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER', TG_TOKEN_GENERAL: 'G' };
+  const out = await runLeague(env, 'fifa.friendly', now, { summary: async () => ({}), kick: async () => {}, report: async () => {} });
+  assert.equal(out.state, 'fixtures');
+  assert.equal(rawDb.raw.prepare("SELECT count(*) AS c FROM matches WHERE league='fifa.friendly'").get().c, 150);
+});
+
+await test('Phase 2: free navigation writes 0 D1 rows & never wakes Clock; blocked spammer writes 0 D1 rows (warm & cold) & usage is batched', async () => {
+  registerHooks({ resolve: (s, c, n) => (s === 'cloudflare:workers' ? { url: 'data:text/javascript,export class DurableObject{constructor(c,e){this.ctx=c;this.env=e}};export class WorkerEntrypoint{}', shortCircuit: true } : n(s, c)) });
+  const worker = (await import('../src/index.js')).default;
+  const { meter } = await import('../src/store.js');
+  const realNow = Date.now, now = 1_800_000_000;
+  Date.now = () => now * 1000;
+  try {
+  const tg = fakeTelegram(() => now);
+  globalThis.fetch = async (u, i) => new Response(JSON.stringify(tg.handle(u, JSON.parse(i.body))));
+
+  const rawDb = fakeD1();
+  const meterable = (inner, exposeRaw = true) => {
+    const wrap = (q, st) => {
+      const isWrite = /^\s*(INSERT|UPDATE|DELETE)/i.test(q);
+      const addMeta = (r) => ({ ...r, meta: { rows_read: isWrite ? 1 : Math.max(1, r.results?.length || 0), rows_written: isWrite ? 1 : 0 } });
+      return {
+        _q: q, _st: st,
+        bind: (...a) => wrap(q, st.bind(...a)),
+        all: async () => addMeta(await st.all()),
+        run: async () => addMeta(await st.run()),
+        first: async () => (await st.all()).results[0] ?? null,
+      };
+    };
+    return {
+      ...(exposeRaw ? { raw: inner.raw } : {}),
+      prepare: (q) => wrap(q, inner.prepare(q)),
+      batch: async (l) => {
+        const res = await inner.batch(l.map((x) => x._st));
+        return res.map((r, i) => {
+          const isWrite = /^\s*(INSERT|UPDATE|DELETE)/i.test(l[i]._q);
+          return { ...r, meta: { rows_read: isWrite ? 1 : Math.max(1, r.results?.length || 0), rows_written: isWrite ? 1 : 0 } };
+        });
+      },
+    };
+  };
+  const db = meterable(rawDb, true);
+  let clockRecords = 0;
+  const baseEnv = {
+    DB: db, DRY_RUN: 'false', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: '42', TG_TOKEN_GENERAL: 'G', TG_WEBHOOK_SECRET: SECRET,
+    CLOCK: { idFromName: () => 'main', get: () => ({ record: async () => { clockRecords++; }, report: async () => ({ r: 0, w: 0 }) }) },
+  };
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  const hit = async (body, envIn = baseEnv) => {
+    const res = await worker.fetch(req(body), envIn, ctx);
+    await Promise.all(waits.splice(0));
+    return res;
+  };
+
+  // 1. Free navigation (/start, /menu, /help, plain text, unknown, /table, /topscorers, menu/help/cat taps): 0 D1 writes, 0 Clock wakeups
+  for (const text of ['/start', '/menu', '/help', 'hello', '/nope', '/table', '/topscorers']) {
+    await hit({ message: { text, chat: { id: 700, type: 'private' }, from: { id: 700 } } });
+  }
+  for (const data of ['m:menu', 'm:help', 'tb:menu', 'tb:cat:top5', 'sc:menu', 'sc:cat:uefa', 'm:st']) {
+    await hit({ callback_query: { id: `nav_${data}`, data, from: { id: 700 }, message: { message_id: 1, chat: { id: 700, type: 'private' } } } });
+  }
+  assert.equal(clockRecords, 0, 'free navigation must never wake Clock');
+  assert.equal(rawDb.raw.prepare('SELECT count(*) AS c FROM cmd_rate').get().c, 0);
+  assert.equal(rawDb.raw.prepare('SELECT count(*) AS c FROM cmd_users').get().c, 0);
+  assert.equal(rawDb.raw.prepare('SELECT count(*) AS c FROM cmd_stats').get().c, 0);
+
+  // 2. Spammer hitting /live: 10 allowed + 1 warning -> batched usage stats (1 write to cmd_users, 1 to cmd_stats), then 100 spam messages -> 0 D1 writes & 0 Clock wakeups!
+  const runMetered = async (body, envIn) => {
+    const mEnv = meter(envIn);
+    await webhook(req(body), mEnv, async () => null, now);
+    return mEnv.usage;
+  };
+  const liveMsg = { message: { text: '/live', chat: { id: 888, type: 'private' }, from: { id: 888 } } };
+  let totalWrites = 0;
+  for (let i = 0; i < 11; i++) totalWrites += (await runMetered(liveMsg, baseEnv)).w;
+  // 11 cmd_rate writes + 1 cmd_users write + 1 cmd_stats write = 13 writes total (instead of 32!)
+  assert.equal(totalWrites, 13, `expected 13 writes for 10 allowed + 1 warning (got ${totalWrites})`);
+  assert.equal(rawDb.raw.prepare('SELECT count FROM cmd_stats').get().count, 1);
+
+  // Warm isolate: 50 blocked messages -> 0 D1 reads, 0 D1 writes, 0 Clock wakeups
+  let warmR = 0, warmW = 0;
+  for (let i = 0; i < 50; i++) {
+    const u = await runMetered(liveMsg, baseEnv);
+    warmR += u.r; warmW += u.w;
+  }
+  assert.equal(warmW, 0, 'blocked spammer must cause 0 D1 writes (warm)');
+  assert.equal(warmR, 0, 'blocked spammer must cause 0 D1 reads (warm)');
+
+  // Cold isolate simulation: fresh DB object without .raw bypasses WeakMap cache -> 0 D1 writes, 0 Clock wakeups!
+  const coldEnv = { ...baseEnv, DB: meterable(rawDb, false) };
+  const coldClockBefore = clockRecords;
+  const uCold = await runMetered(liveMsg, coldEnv);
+  assert.equal(uCold.w, 0, 'blocked spammer must cause 0 D1 writes even on a cold isolate');
+  assert.equal(uCold.r, 1, 'cold isolate only does 1 D1 read to verify blocked state');
+  await hit(liveMsg, { ...baseEnv, DB: meterable(rawDb, false) });
+  assert.equal(clockRecords, coldClockBefore, 'cold-isolate blocked spam must not wake Clock');
+
+  // Next minute: first allowed command rolls up remaining 9 from previous minute + 1 = +10 -> total 11
+  const mNext = meter(baseEnv);
+  await webhook(req(liveMsg), mNext, async () => null, now + 60);
+  assert.equal(rawDb.raw.prepare('SELECT count FROM cmd_stats').get().count, 11);
+  } finally { Date.now = realNow; }
+});
+
