@@ -1,13 +1,12 @@
 // Runs every 15 minutes on GitHub Actions. Posts whatever is due and not posted yet, so a late run simply catches up.
 // Dry run (DRY_RUN is anything but "false"): the General bot sends the posts privately to the owner instead.
 // Try by hand: node actions/daily.mjs --preview A1,A2 --at 2026-12-12T08:05+03:00 [--print]
-import { spawnSync } from 'node:child_process';
-import path from 'node:path';
 import { ALL_COMPS, COMPETITIONS, compName, compOf, isCup, LEAGUES, TABLE_COMPS } from '../worker/src/competitions.js';
 import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
 import { call, tellOwner } from '../worker/src/telegram.js';
+import { chunk, createD1, inPlaceholders } from './d1.mjs';
 import { bigGame, checkCupNightPost, dayResults, finished, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp, stripTable } from './posts.mjs';
 
 const env = process.env, dry = env.DRY_RUN !== 'false';
@@ -53,17 +52,16 @@ async function lastMeeting(g) {
   return { date: e.date, home: side('home'), away: side('away') };
 }
 
-// --- database, through wrangler
-const worker = path.join(import.meta.dirname, '..', 'worker');
-function sql(q) {
-  const r = spawnSync(process.execPath, [path.join(worker, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'd1', 'execute', 'football_live', '--remote', '--yes', '--json', '--command', q], { cwd: worker, encoding: 'utf8', maxBuffer: 1e8 });
-  try { return JSON.parse(r.stdout).map((x) => { if (!x.success) throw 0; return x.results; }); } catch { throw new Error('database: ' + (r.stderr || r.stdout || 'no answer').replace(/[0-9a-f]{32}/g, '***').slice(-300)); }
-}
+// --- database, through Cloudflare D1 REST API (bound parameters)
+const db = createD1(env);
 
 // --- what can be due now
 async function ftTimes(list) {
   if (!list.length) return {};
-  const [rows] = sql(`SELECT event_id, json_extract(state, '$.ftAt') AS t FROM matches WHERE event_id IN (${list.map((g) => `'${g.id}'`).join(',')})`);
+  const rows = [];
+  for (const part of chunk(list.map((g) => String(g.id)), 90)) {
+    rows.push(...await db.all(`SELECT event_id, json_extract(state, '$.ftAt') AS t FROM matches WHERE event_id IN (${inPlaceholders(part)})`, part));
+  }
   return Object.fromEntries(rows.map((r) => [r.event_id, r.t]));
 }
 // All finished, and the last one at least 15 minutes ago. Without a known full-time, 2 hours 15 after kick-off counts.
@@ -189,7 +187,12 @@ const prefix = only || dry ? 'preview:' : '';
 const wanted = posts.filter((p) => p.key.slice(-8) >= FIRST_DAY || only);
 let known = { done: new Set(), open: new Map(), paused: false, topics: {} };
 if (!only && wanted.length) {
-  const [rows, set] = sql(`SELECT post_key, message_id FROM daily_posts WHERE post_key IN (${wanted.flatMap((p) => [p.key, `${p.key}:open`]).map((k) => `'${prefix}${k}'`).join(',')}); SELECT key, value FROM settings WHERE key='paused' OR key LIKE 'topic:%:main'`);
+  const wantedKeys = wanted.flatMap((p) => [p.key, `${p.key}:open`]).map((k) => `${prefix}${k}`);
+  const rows = [];
+  for (const part of chunk(wantedKeys, 90)) {
+    rows.push(...await db.all(`SELECT post_key, message_id FROM daily_posts WHERE post_key IN (${inPlaceholders(part)})`, part));
+  }
+  const set = await db.all("SELECT key, value FROM settings WHERE key = 'paused' OR key LIKE 'topic:%:main'");
   known = { done: new Set(rows.map((r) => r.post_key)), open: new Map(rows.map((r) => [r.post_key, r.message_id])), paused: set.some((s) => s.key === 'paused' && s.value === '1'), topics: Object.fromEntries(set.map((s) => [s.key, Number(s.value)])) };
 }
 if (known.paused) { console.log('paused: nothing is posted, the next run after /resume catches up'); process.exit(0); }
@@ -198,17 +201,29 @@ if (known.paused) { console.log('paused: nothing is posted, the next run after /
 // them in the group: not there = made and sent again below, there = saved, unclear = left alone (message ID 0).
 async function settle() {
   if (!wanted.length) return;
-  const [open] = sql(`SELECT post_key, bot, posted_at, text FROM daily_posts WHERE message_id IS NULL AND text IS NOT NULL AND posted_at<${now - 120} AND post_key IN (${wanted.map((p) => `'${p.key}'`).join(',')})`);
+  const open = [];
+  for (const part of chunk(wanted.map((p) => p.key), 90)) {
+    open.push(...await db.all(`SELECT post_key, bot, posted_at, text FROM daily_posts WHERE message_id IS NULL AND text IS NOT NULL AND posted_at < ? AND post_key IN (${inPlaceholders(part)})`, [now - 120, ...part]));
+  }
   for (const x of open) {
-    const p = { key: x.post_key }, at = (q) => q.replaceAll('?1', x.posted_at);
+    const p = { key: x.post_key };
     try {
-      const [low, ids, others] = sql(`${at(LOW)}; ${at(KNOWN)}; SELECT 1 FROM posted_events WHERE league='${x.bot}' AND status='checking' UNION ALL SELECT 1 FROM daily_posts WHERE bot='${x.bot}' AND message_id IS NULL AND post_key<>'${x.post_key}' AND posted_at>${x.posted_at - 900}`);
+      const low = await db.all(LOW, [x.posted_at]);
+      const ids = await db.all(KNOWN, [x.posted_at]);
+      const others = await db.all(
+        "SELECT 1 FROM posted_events WHERE league = ? AND status = 'checking' UNION ALL SELECT 1 FROM daily_posts WHERE bot = ? AND message_id IS NULL AND post_key <> ? AND posted_at > ?",
+        [x.bot, x.bot, x.post_key, x.posted_at - 900],
+      );
       const r = await search(env, x.bot, { low: low[0]?.id, known: ids.map((i) => i.id), budget: 99 });
-      if (r.result === 'absent') { sql(`DELETE FROM daily_posts WHERE post_key='${x.post_key}'`); known.done.delete(x.post_key); console.log(`${x.post_key}: did not arrive, sending it again`); } else if (r.result === 'found' && !others.length) {
-        sql(`UPDATE daily_posts SET message_id=${r.id} WHERE post_key='${x.post_key}'${/still playing/.test(x.text) ? `; INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES ('${x.post_key}:open', '${x.bot}', NULL, ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
+      if (r.result === 'absent') { await db.query('DELETE FROM daily_posts WHERE post_key = ?', [x.post_key]); known.done.delete(x.post_key); console.log(`${x.post_key}: did not arrive, sending it again`); }
+      else if (r.result === 'found' && !others.length) {
+        await db.query('UPDATE daily_posts SET message_id = ? WHERE post_key = ?', [Number(r.id), x.post_key]);
+        if (/still playing/.test(x.text)) {
+          await db.query('INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES (?, ?, NULL, ?) ON CONFLICT (post_key) DO NOTHING', [`${x.post_key}:open`, x.bot, now]);
+        }
         console.log(`${x.post_key}: had arrived after all`);
       } else if (r.result === 'down') throw new Error('Telegram does not answer, so it is unknown whether this post arrived; the next run looks again');
-      else { sql(`UPDATE daily_posts SET message_id=0 WHERE post_key='${x.post_key}'`); throw new Error('it cannot be found out whether this post arrived, so it is not sent again'); }
+      else { await db.query('UPDATE daily_posts SET message_id = 0 WHERE post_key = ?', [x.post_key]); throw new Error('it cannot be found out whether this post arrived, so it is not sent again'); }
     } catch (e) { problem(p, e); }
   }
 }
@@ -226,8 +241,8 @@ async function send(p, html, label) {
 }
 
 // The text is kept for audits. The post is out already, so a problem here must not count as a failed post; returns true on save.
-function keepText(key, html) {
-  try { sql(`UPDATE daily_posts SET text='${html.replace(/'/g, "''")}' WHERE post_key='${key}'`); return true; }
+async function keepText(key, html) {
+  try { await db.query('UPDATE daily_posts SET text = ? WHERE post_key = ?', [html, key]); return true; }
   catch (e) { console.error(`${key}: text not saved: ${e.message}`); return false; }
 }
 if (!prefix) await settle();
@@ -241,8 +256,8 @@ for (const p of wanted) {
       if (!made || made.open) continue;
       const r = await call(env, 'general', 'editMessageText', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: known.open.get(key), ...bodyOf(made.html) });
       if (!r.ok) throw new Error(r.error);
-      sql(`DELETE FROM daily_posts WHERE post_key='${key}:open'`);
-      keepText(key, made.html);
+      await db.query('DELETE FROM daily_posts WHERE post_key = ?', [`${key}:open`]);
+      await keepText(key, made.html);
       console.log(`${key}: completed`);
       continue;
     }
@@ -253,11 +268,11 @@ for (const p of wanted) {
       if (print) { console.log(`\n=== ${p.key}\n${JSON.stringify(made.poll, null, 2)}`); continue; }
       const chat_id = toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID;
       if (only) { const r = await call(env, 'general', 'sendPoll', { chat_id, ...made.poll }); if (!r.ok) throw new Error(r.error); console.log(`${p.key}: poll sent privately`); continue; }
-      const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', 'general', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
+      const won = await db.all('INSERT INTO daily_posts (post_key, bot, posted_at) VALUES (?, ?, ?) ON CONFLICT (post_key) DO NOTHING RETURNING post_key', [key, 'general', now]);
       if (!won.length) continue;
       const r = await call(env, 'general', 'sendPoll', { chat_id, ...made.poll });
-      if (r.ok) { sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'`); keepText(key, metaJson); console.log(`${key}: poll sent`); }
-      else { if (r.unknown) keepText(key, metaJson); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`); throw new Error(r.error); }
+      if (r.ok) { await db.query('UPDATE daily_posts SET message_id = ? WHERE post_key = ?', [Number(r.id) || null, key]); await keepText(key, metaJson); console.log(`${key}: poll sent`); }
+      else { if (r.unknown) await keepText(key, metaJson); else await db.query('DELETE FROM daily_posts WHERE post_key = ?', [key]); throw new Error(r.error); }
       continue;
     }
     let html = made.html || made;
@@ -275,18 +290,21 @@ for (const p of wanted) {
     if (print) { console.log(`\n=== ${p.key}\n${html}`); continue; }
     if (only) { const r = await send(p, html, p.key); if (!r.ok) throw new Error(r.error); continue; }
     // Claimed before sending: whatever happens next, this post can never appear twice.
-    const [won] = sql(`INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING RETURNING post_key`);
+    const won = await db.all('INSERT INTO daily_posts (post_key, bot, posted_at) VALUES (?, ?, ?) ON CONFLICT (post_key) DO NOTHING RETURNING post_key', [key, p.bot, now]);
     if (!won.length) continue;
     const r = await send(p, html, key);
     if (r.ok) {
-      sql(`UPDATE daily_posts SET message_id=${Number(r.id) || 'NULL'} WHERE post_key='${key}'${made.open ? `; INSERT INTO daily_posts (post_key, bot, posted_at) VALUES ('${key}:open', '${p.bot}', ${now}) ON CONFLICT (post_key) DO NOTHING` : ''}`);
-      keepText(key, html);
+      await db.query('UPDATE daily_posts SET message_id = ? WHERE post_key = ?', [Number(r.id) || null, key]);
+      if (made.open) {
+        await db.query('INSERT INTO daily_posts (post_key, bot, posted_at) VALUES (?, ?, ?) ON CONFLICT (post_key) DO NOTHING', [`${key}:open`, p.bot, now]);
+      }
+      await keepText(key, html);
       // First real night post per domestic cup: send the owner a private copy with verification status once.
       if (!toOwner && made.cupCheck?.cups?.length) {
         for (const cupSlug of made.cupCheck.cups) {
           const vk = `cup_verified:${cupSlug}`;
           try {
-            const [seen] = sql(`INSERT INTO settings (key, value) VALUES ('${vk}', '${key}') ON CONFLICT (key) DO NOTHING RETURNING key`);
+            const seen = await db.all('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING RETURNING key', [vk, key]);
             if (!seen.length) continue;
             const head = cupGuard?.ok
               ? `<p><b>✅ First ${compName(cupSlug)} night post in the new format</b></p>`
@@ -298,7 +316,7 @@ for (const p of wanted) {
     }
     else {
       // A clear refusal was certainly not posted, so the next run may try again. No clear answer: the next run looks for it first.
-      if (r.unknown) keepText(key, html); else sql(`DELETE FROM daily_posts WHERE post_key='${key}'`);
+      if (r.unknown) await keepText(key, html); else await db.query('DELETE FROM daily_posts WHERE post_key = ?', [key]);
       throw new Error(r.error + (r.unknown ? ' (it may have arrived: the next run looks for it first)' : ''));
     }
   } catch (e) { problem(p, e); }
@@ -306,7 +324,7 @@ for (const p of wanted) {
 // Close finished big-game polls and reply with the result.
 if (!only && !print) {
   try {
-    const [openPolls] = sql(`SELECT post_key, message_id, text FROM daily_posts WHERE post_key LIKE '${prefix}poll:%' AND message_id IS NOT NULL AND text LIKE '%"closed":false%'`);
+    const openPolls = await db.all("SELECT post_key, message_id, text FROM daily_posts WHERE post_key LIKE ? AND message_id IS NOT NULL AND text LIKE '%\"closed\":false%'", [`${prefix}poll:%`]);
     for (const row of openPolls) {
       const meta = JSON.parse(row.text);
       const list = await games(meta.league, meta.day);
@@ -317,7 +335,7 @@ if (!only && !print) {
       const alreadyClosed = !stopped.ok && /poll has already been closed/i.test(stopped.error || '');
       if (!stopped.ok && !alreadyClosed) throw new Error(`stopPoll ${row.post_key}: ${stopped.error}`);
       if (alreadyClosed && !stopped.result) {
-        const saved = keepText(row.post_key, JSON.stringify({ ...meta, closed: true }));
+        const saved = await keepText(row.post_key, JSON.stringify({ ...meta, closed: true }));
         if (!saved) throw new Error(`keepText ${row.post_key}: failed to persist already-closed poll state`);
         console.log(`${row.post_key}: already closed, state synced without duplicate reply`);
         continue;
@@ -326,7 +344,7 @@ if (!only && !print) {
       const res = offGame ? { text: '⚠️ Match not played\nThe poll is closed.', winIndex: null, total: Number(stopped.result?.total_voter_count || 0), pct: null } : pollResultText(meta, g.homeScore, g.awayScore, stopped.result);
       const sent = await call(env, 'general', 'sendMessage', { chat_id, text: res.text, reply_parameters: { message_id: row.message_id, allow_sending_without_reply: true } });
       if (!sent.ok) throw new Error(`sendMessage ${row.post_key}: ${sent.error}`);
-      const saved = keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
+      const saved = await keepText(row.post_key, JSON.stringify({ ...meta, closed: true, total: res.total, winIndex: res.winIndex, pct: res.pct }));
       if (!saved) throw new Error(`keepText ${row.post_key}: failed to mark poll closed after reply`);
       console.log(`${row.post_key}: closed (${res.text})`);
     }
@@ -335,7 +353,7 @@ if (!only && !print) {
 // Backup alert path: fail the workflow if the General bot left undelivered alerts in D1 (GitHub then emails the owner).
 if (!only && !print) {
   try {
-    const [missed] = sql('SELECT id, at, kind, text FROM undelivered_alerts ORDER BY id DESC LIMIT 10');
+    const missed = await db.all('SELECT id, at, kind, text FROM undelivered_alerts ORDER BY id DESC LIMIT 10');
     if (missed.length) {
       failed++;
       console.error(`UNDELIVERED ALERTS (${missed.length}): the General bot could not reach the owner via Telegram:`);

@@ -1,8 +1,7 @@
 // Backup heartbeat check run by GitHub Actions every 30 min.
 // Fails (so GitHub emails the owner) if the Worker's heartbeat is missing or older than 20 minutes,
 // or if undelivered alerts are waiting in D1.
-import { spawnSync } from 'node:child_process';
-import path from 'node:path';
+import { createD1 } from './d1.mjs';
 
 export const MAX_AGE = 20 * 60; // 20 minutes
 
@@ -17,22 +16,27 @@ export function checkHeartbeat(heartbeatValue, undeliveredCount, now) {
   return { ok: issues.length === 0, issues };
 }
 
+export async function runHeartbeatCheck(db, now = Math.floor(Date.now() / 1000)) {
+  const hbRow = await db.first("SELECT value FROM settings WHERE key = ?", ['heartbeat']);
+  const undelRow = await db.first('SELECT count(*) AS c FROM undelivered_alerts');
+  return checkHeartbeat(hbRow?.value ?? null, Number(undelRow?.c || 0), now);
+}
+
 if (import.meta.main) {
-  const worker = path.join(import.meta.dirname, '..', 'worker');
-  const q = "SELECT value FROM settings WHERE key='heartbeat'; SELECT count(*) AS c FROM undelivered_alerts";
-  const r = spawnSync(process.execPath, [path.join(worker, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'd1', 'execute', 'football_live', '--remote', '--yes', '--json', '--command', q], { cwd: worker, encoding: 'utf8', maxBuffer: 1e7 });
-  let parsed;
-  try { parsed = JSON.parse(r.stdout); } catch {
-    console.error('Could not query D1:', (r.stderr || r.stdout || 'no answer').replace(/[0-9a-f]{32}/g, '***').slice(-400));
+  let res;
+  try {
+    const db = createD1(process.env);
+    const now = Math.floor(Date.now() / 1000);
+    res = await runHeartbeatCheck(db, now);
+    if (res.ok) {
+      const hbRow = await db.first("SELECT value FROM settings WHERE key = ?", ['heartbeat']);
+      console.log(`OK: heartbeat is ${now - Number(hbRow?.value || now)}s old, 0 undelivered alerts.`);
+    }
+  } catch (e) {
+    console.error('Could not query D1:', e.message);
     process.exit(1);
   }
-  const hb = parsed[0]?.results?.[0]?.value ?? null;
-  const undel = Number(parsed[1]?.results?.[0]?.c || 0);
-  const now = Math.floor(Date.now() / 1000);
-  const res = checkHeartbeat(hb, undel, now);
-  if (res.ok) {
-    console.log(`OK: heartbeat is ${now - Number(hb)}s old, 0 undelivered alerts.`);
-  } else {
+  if (!res.ok) {
     for (const msg of res.issues) console.error('FAIL:', msg);
     process.exit(1);
   }
