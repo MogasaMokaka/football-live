@@ -32,9 +32,12 @@ Members read live updates in the group and can also message the General bot priv
 - **No duplicates & HTML safety:** Every post/edit claims a unique `event_key` first. Group messages are blocked unless `DRY_RUN` is exactly `"false"`. All names go through `esc()`.
 - **Fix & report:** If something else is found broken, fix it and list every change in plain words.
 
-## What's Live Right Now (19 Dec 2026)
-- Live Worker (`DRY_RUN="false"`) covering all 23 competitions, mirrored topics, recovery/outage handling, break mode, `GET /results` feed, daily polls, public private-chat commands, Monday private weekly summary, and backup heartbeat alerts.
-- **Latest fix (19 Dec 2026, commits `8fa4368` & `af47b5f`, Worker `b240d041`):**
+## What's Live Right Now (25 Dec 2026)
+- **FROZEN: no changes until reviewed after 31 Dec 2026, except emergency fixes.**
+- Live Worker (`DRY_RUN="false"`, version `ff4a1642-8119-4956-aabe-7b2742956ece`, deployed 25 Dec 2026) covering all 23 competitions, mirrored topics, recovery/outage handling, break mode, `GET /results` feed, daily polls, public private-chat commands, Monday private weekly summary, backup heartbeat alerts, and PR #4/#5 fixes (live penalties/ET/upsets, health report D1 limit, rate-limit write safety, retention pruning, DST/recovery/table guards).
+- D1 migration `0009_indexes_retention.sql` applied on `football_live` (`idx_posted_events_posted_at`, `idx_sent_log_league_id`).
+- GitHub Actions (`actions/daily.mjs`, `actions/fixtures.mjs`, `actions/heartbeat.mjs`) now call the Cloudflare D1 REST API directly with bound parameters via `actions/d1.mjs` (PR #6, no `wrangler` or `npm ci` at runtime).
+- **Earlier fix (19 Dec 2026, commits `8fa4368` & `af47b5f`, Worker `b240d041`):**
   - Domestic cup results in league night posts (`A3`) now appear in their own `🏆 <Cup>` section with scorers and the next round (or draw/pairings if ESPN has them), and **no league table** is shown on cup-only nights (on mixed nights, the league table stays above the cup section).
   - The 3 earlier wrong posts (`A3:eng.1:20261217` #1606, `A3:esp.1:20261217` #1607, `A3:fra.1:20261218` #1995) were edited in place by their own bots and logged in `sent_log`.
   - A built-in guard strips any stray table on cup-only nights and alerts the owner privately if a check fails. The first real night post for each of the 9 domestic cups sends the owner a one-time private verification copy via the General bot (`cup_verified:<slug>` in `settings`).
