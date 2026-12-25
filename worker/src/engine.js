@@ -118,14 +118,20 @@ function bigMoments(m, S) {
       for (const g of S.goals.filter((x) => !x.off).sort(byMinute)) { now[g.t]++; if (now[other[t]] - now[t] >= 2) down = [now.home, now.away]; }
       if (down && diff >= 0) add('comeback', { t, down });
     }
-    if (S.pen && (S.pen[0] || S.pen[1])) {
-      add('shootout', { t: S.pen[0] >= S.pen[1] ? 'home' : 'away' });
+    if (S.pen && S.pen[0] !== S.pen[1]) {
+      add('shootout', { t: S.pen[0] > S.pen[1] ? 'home' : 'away' });
     }
-    if (isCup(m.league) && Array.isArray(S.top)) {
-      const hw = S.pen ? S.pen[0] > S.pen[1] : m.home_score > m.away_score;
-      const aw = S.pen ? S.pen[1] > S.pen[0] : m.away_score > m.home_score;
-      if (hw && !S.top[0] && S.top[1]) add('upset', { t: 'home' });
-      else if (aw && !S.top[1] && S.top[0]) add('upset', { t: 'away' });
+    if (isCup(m.league) && Array.isArray(S.top) && S.leg !== 1) {
+      let win = null;
+      if (S.pen && S.pen[0] !== S.pen[1]) win = S.pen[0] > S.pen[1] ? 'home' : 'away';
+      else if (S.leg === 2) {
+        if (S.agg && S.agg[0] !== S.agg[1]) win = S.agg[0] > S.agg[1] ? 'home' : 'away';
+        else if (S.winner) win = S.winner;
+      } else if (m.home_score !== m.away_score) {
+        win = m.home_score > m.away_score ? 'home' : 'away';
+      }
+      if (win === 'home' && !S.top[0] && S.top[1]) add('upset', { t: 'home' });
+      else if (win === 'away' && !S.top[1] && S.top[0]) add('upset', { t: 'away' });
     }
   }
   for (const [type, b] of Object.entries(kept)) {
@@ -154,10 +160,13 @@ export function applyBoard(m, ev, now, gap = 0) {
   if (ev.agg) S.agg = ev.agg;
   if (ev.round) S.round = ev.round;
   if (ev.pen) S.pen = ev.pen;
-  const isEtHt = /HALFTIME.*(ET|EXTRA)|EXTRA.*HALFTIME/i.test(ev.name) || (/HALFTIME/i.test(ev.name) && (ev.period || 0) >= 3);
-  const isEt = !isEtHt && (/EXTRA_TIME|OVERTIME|END_OF_REGULATION/i.test(ev.name) || (ev.period || 0) >= 3);
-  const isPen = /SHOOTOUT/i.test(ev.name) || ev.period === 5;
-  const phase = ev.state === 'post' ? 'ft' : ev.state === 'in' ? (/HALFTIME/.test(ev.name) && !isEtHt ? 'ht' : 'live') : 'pre';
+  if (ev.winner) S.winner = ev.winner;
+  const liveIn = ev.state === 'in';
+  const isPen = liveIn && (/SHOOTOUT/i.test(ev.name) || ev.period === 5);
+  const isEtHt = liveIn && (/HALFTIME.*(ET|EXTRA)|EXTRA.*HALFTIME/i.test(ev.name) || (/HALFTIME/i.test(ev.name) && (ev.period === 3 || ev.period === 4)));
+  const isEndReg = liveIn && /END_OF_REGULATION/i.test(ev.name);
+  const isEt = liveIn && !isEtHt && !isPen && !isEndReg && (/EXTRA_TIME|OVERTIME/i.test(ev.name) || ev.period === 3 || ev.period === 4);
+  const phase = ev.state === 'post' ? 'ft' : liveIn ? (/HALFTIME/.test(ev.name) && !isEtHt ? 'ht' : 'live') : 'pre';
   if (phase === 'pre') { if (m.status === 'pre') m.kickoff_utc = ev.kickoff; return ops; }
   const first = m.status === 'pre';
   const late = ev.clock > 600;
@@ -165,8 +174,14 @@ export function applyBoard(m, ev, now, gap = 0) {
   if (first && !late && phase === 'live') {
     ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m), { at: -1 }));
   }
-  if ((isEt || isEtHt) && !S.et) { S.et = 1; S.ft90 ??= [ev.homeScore, ev.awayScore]; }
-  if (isEt && !S.etStart && !/END_OF_REGULATION/i.test(ev.name) && (ev.period === 3 || /FIRST_HALF_EXTRA|EXTRA_TIME/i.test(ev.name))) {
+  if (isEndReg) S.ft90 ??= [ev.homeScore, ev.awayScore];
+  if ((isEt || isEtHt) && !S.et) {
+    S.et = 1;
+    // Only capture the 90-minute score from the board if we caught the start of extra time before any ET goals.
+    const atEtStart = isEt && ev.period === 3 && (ev.clock || 0) <= 5460 && !ev.details.some((d) => d.goal && F.order(d) > 9090);
+    if (atEtStart) S.ft90 ??= [ev.homeScore, ev.awayScore];
+  }
+  if (isEt && !S.etStart && (ev.period === 3 || /FIRST_HALF_EXTRA|EXTRA_TIME/i.test(ev.name))) {
     S.etStart = 1;
     ops.push(op('et_start', 'post', `${m.event_id}:et`, F.etStart(m), { at: 9090 }));
   }
@@ -280,7 +295,7 @@ export function applyBoard(m, ev, now, gap = 0) {
   }
   if (phase === 'ft' && !S.ftAt) {
     if (/FINAL_AET/i.test(ev.name)) { S.aet = 1; S.et = 1; }
-    if (/FINAL_PEN/i.test(ev.name)) { S.et = 1; if (ev.pen) S.pen = ev.pen; }
+    if (/FINAL_PEN/i.test(ev.name) && ev.pen) S.pen = ev.pen;
     S.ftAt = now; S.due = now; S.hot = now + HOT;
     if (now - m.kickoff_utc < 4 * 3600) S.ftWait = now;
   }
@@ -500,7 +515,7 @@ export function applySummary(m, s, now) {
         ops.push(op('pen_kick', 'post', `${m.event_id}:pen:${k.id}`, F.penKick(m, k, [ph, pa]), { topic: 'live', solo: 1, at: 12100 + idx }));
       }
     }
-    S.pen = [ph, pa];
+    if (!s.pen && (!S.pen || ph + pa > S.pen[0] + S.pen[1])) S.pen = [ph, pa];
   }
 
   // --- half-time and full-time stats
