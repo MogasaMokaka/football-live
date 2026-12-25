@@ -53,3 +53,11 @@ Members read live updates in the group and can also message the General bot priv
 - Dry-run test against real ESPN data (never touching the live group until ready) and verify zero live matches / ≥75 min before kickoff before deploying.
 - Keep final summaries **short and in plain words**, listing every change made and anything else found and fixed.
 - Useful scripts: `scripts/d1.js "SQL"`, `scripts/start_clock.js`, `scripts/setup_webhook.js`, `scripts/replay_show.js`, `node actions/daily.mjs --preview A3 --at <ISO> --print`.
+
+## Freeze notice (2026-12-25)
+
+All audit fixes done on 2026-12-25. FROZEN: no changes until reviewed after 31 Dec 2026, except emergency fixes.
+
+- Merged PRs: #4 (`6474e2f`), #5 (`24f6f2c`).
+- Pending manual Cloudflare step (no `CLOUDFLARE_API_TOKEN` in remote VM): apply `worker/migrations/0009_indexes_retention.sql` and run `cd worker && npm run deploy` inside a safe window (now until 26 Dec 14:15 EAT, or 27 Dec 01:30–15:45 EAT, or 28 Dec 00:30 – 29 Dec 21:15 EAT).
+- Deferred follow-up: replacing `wrangler d1 execute --command` in `actions/` with Cloudflare D1 REST API + bound params.
