@@ -26,10 +26,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: worker/package-lock.json
-      - run: npm ci --no-audit --no-fund
-        working-directory: worker
       - name: Post what is due
         run: node actions/daily.mjs
         env:

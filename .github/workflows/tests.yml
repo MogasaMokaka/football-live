@@ -37,7 +37,7 @@ jobs:
         env:
           DRY_RUN: 'true'
         run: |
-          node test/style.mjs && node test/competitions.mjs && node test/cups_uefa.mjs && node test/extras.mjs && node test/menu.mjs && node test/queue.mjs && node test/maintenance.mjs
+          node test/style.mjs && node test/competitions.mjs && node test/cups_uefa.mjs && node test/extras.mjs && node test/menu.mjs && node test/queue.mjs && node test/maintenance.mjs && node test/d1_rest.mjs
 
       - name: Worker deploy dry run
         working-directory: worker
