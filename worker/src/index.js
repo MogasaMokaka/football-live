@@ -217,7 +217,7 @@ export default {
   async fetch(req, rawEnv, ctx) {
     const env = meter(rawEnv);
     const res = new URL(req.url).pathname === '/results' ? await resultsFeed(req, env) : await webhook(req, env, () => clock(env).report(), seconds());
-    if (env.usage.r) ctx.waitUntil(clock(env).record(env.usage.r, env.usage.w));
+    if (env.usage.w || env.usage.r > 1) ctx.waitUntil(clock(env).record(env.usage.r, env.usage.w));
     return res;
   },
 };

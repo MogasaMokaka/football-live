@@ -48,7 +48,14 @@ export async function flush(env, league, io) {
     env.DB.prepare('SELECT key, value FROM settings WHERE key IN (?,?,?)').bind(`hold:${league}`, `down:${league}`, `check:${league}`),
     ...(league === 'general' ? [env.DB.prepare("SELECT count(*) AS c FROM posted_events WHERE league='general' AND sent_at>? AND kind='big'").bind(start - 3600)] : []),
   ]);
-  const mark = (keys, status) => env.DB.prepare(`UPDATE posted_events SET status=?, payload=NULL WHERE event_key IN (${keys.map(() => '?').join(',')}) AND status IN ('queued','sending')`).bind(status, ...keys);
+  const mark = (keys, status) => {
+    const out = [];
+    for (let i = 0; i < keys.length; i += 80) {
+      const part = keys.slice(i, i + 80);
+      out.push(env.DB.prepare(`UPDATE posted_events SET status=?, payload=NULL WHERE event_key IN (${part.map(() => '?').join(',')}) AND status IN ('queued','sending')`).bind(status, ...part));
+    }
+    return out;
+  };
   const gone = {};
   const drop = (x, status) => { (gone[status] ??= []).push(x.key); x.gone = true; };
 
@@ -206,7 +213,7 @@ export async function flush(env, league, io) {
   const changed = items.filter((x) => !x.gone && x.kind !== 'moments_edit' && x.text !== JSON.parse(x.payload).text);
   const later = items.filter((x) => !x.gone && x.next > start); // edits that failed a moment ago let the others go first
   items = items.filter((x) => !x.gone && !(x.target && held(x)) && !(x.next > start));
-  const tidy = [...Object.entries(gone).map(([s, keys]) => mark(keys, s)), ...joins,
+  const tidy = [...Object.entries(gone).flatMap(([s, keys]) => mark(keys, s)), ...joins,
     ...changed.map((x) => env.DB.prepare("UPDATE posted_events SET payload=? WHERE event_key=? AND status='queued'").bind(body(x), x.key))];
   if (tidy.length) await env.DB.batch(tidy);
   if (left.length) await leftOut(left);
@@ -253,7 +260,7 @@ export async function flush(env, league, io) {
       for (const k of ['text', 'parse_mode', 'link_preview_options']) delete msg[k];
       msg.message_id = targetId; msg.disable_notification = true;
     } else {
-      if (x.topic.includes(':') && !thread[x.topic]) { save.push(mark([x.key], 'failed')); problems.push(`${x.kind} not delivered: topic ${x.topic} ID missing`); continue; }
+      if (x.topic.includes(':') && !thread[x.topic]) { save.push(...mark([x.key], 'failed')); problems.push(`${x.kind} not delivered: topic ${x.topic} ID missing`); continue; }
       msg.message_thread_id = thread[x.topic];
       if (targetId) msg.reply_parameters = { message_id: targetId, allow_sending_without_reply: true };
     }
@@ -285,7 +292,7 @@ export async function flush(env, league, io) {
       next = r.wait + 1;
       break;
     } else {
-      save.push(mark([x.key], 'failed'));
+      save.push(...mark([x.key], 'failed'));
       problems.push(`${x.kind} not delivered: ${r.error}`);
     }
   }

@@ -250,10 +250,14 @@ async function refreshFixtures(env, league, now) {
   const botOf = new Map();
   if (shared && toSave.length) {
     const minK = Math.min(...toSave.map((e) => e.kickoff)) - 5400, maxK = Math.max(...toSave.map((e) => e.kickoff)) + 5400;
-    const [existing, win] = await env.DB.batch([
-      env.DB.prepare(`SELECT event_id, bot FROM matches WHERE event_id IN (${toSave.map(() => '?').join(',')})`).bind(...toSave.map((e) => e.id)),
+    const chunks = [];
+    for (let i = 0; i < toSave.length; i += 80) chunks.push(toSave.slice(i, i + 80).map((e) => e.id));
+    const batchRes = await env.DB.batch([
+      ...chunks.map((ids) => env.DB.prepare(`SELECT event_id, bot FROM matches WHERE event_id IN (${ids.map(() => '?').join(',')})`).bind(...ids)),
       env.DB.prepare("SELECT league, bot, kickoff_utc FROM matches WHERE status IN ('pre','live','ht') AND kickoff_utc BETWEEN ? AND ?").bind(minK, maxK),
     ]);
+    const existing = { results: batchRes.slice(0, chunks.length).flatMap((r) => r.results) };
+    const win = batchRes.at(-1);
     const have = new Map(existing.results.map((r) => [r.event_id, r.bot]));
     const local = new Map();
     for (const e of toSave) {
