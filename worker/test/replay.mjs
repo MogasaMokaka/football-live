@@ -174,6 +174,7 @@ export function orderProblems(messages) {
 
 const [a, b] = import.meta.main ? process.argv.slice(2) : [];
 if (a === 'all') {
+  if (!fs.existsSync(DIR)) { console.log('(skipped: no data/samples)'); process.exit(0); }
   let bad = 0, most = 0, calls = 0;
   const [part, parts] = b ? b.split('/').map(Number) : [1, 1]; // "2/4" = the second of four parts, so parts can run side by side
   const files = fs.readdirSync(DIR).filter((x) => /_summary_/.test(x)).filter((_, i) => i % parts === part - 1);

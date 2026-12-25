@@ -4,7 +4,8 @@ import { compName, compOf } from './competitions.js';
 import { esc } from './format.js';
 
 export function parseTable(json, league) {
-  const entries = (json.children?.[0]?.standings ?? json.standings).entries;
+  const entries = (json.children?.[0]?.standings ?? json.standings)?.entries || [];
+  if (!entries.length) return [];
   const codes = leagueCodes(league, entries.map(({ team: t }) => ({ id: t.id, abbreviation: t.abbreviation, name: t.shortDisplayName })));
   return entries.map((e) => {
     const s = Object.fromEntries(e.stats.map((x) => [x.name, x.value ?? 0]));

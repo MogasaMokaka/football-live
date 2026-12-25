@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install Worker dependencies
+        working-directory: worker
+        run: npm ci
+
+      - name: Syntax check
+        run: |
+          find worker/src worker/test actions scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
+
+      - name: Run self-contained Worker tests
+        working-directory: worker
+        env:
+          DRY_RUN: 'true'
+        run: |
+          node test/style.mjs && node test/competitions.mjs && node test/cups_uefa.mjs && node test/extras.mjs && node test/menu.mjs && node test/queue.mjs && node test/maintenance.mjs
+
+      - name: Worker deploy dry run
+        working-directory: worker
+        run: npx wrangler deploy --dry-run

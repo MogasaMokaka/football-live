@@ -240,7 +240,10 @@ export async function flush(env, league, io) {
     if (busy.length >= cap) { next = Math.max(1, busy[busy.length - cap] + 60.1 - io.now()); break; }
     if (sent >= MAX_PER_RUN) { next = 0; break; }
     const targetId = x.target_id || sentIds.get(x.target);
-    if (x.action === 'pin' && !targetId) { next = 60; continue; } // its message has not gone out yet
+    if (x.action === 'pin' && !targetId) {
+      if (x.target_status === 'unknown' || x.target_status === 'dropped') { save.push(...mark([x.key], 'skipped')); continue; }
+      next = 60; continue; // its message has not gone out yet
+    }
     const wait = last + GAP_MS - io.now() * 1000;
     if (wait > 0) await io.sleep(Math.min(wait, GAP_MS));
 
