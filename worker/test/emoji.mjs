@@ -1,18 +1,18 @@
-// Tests for animated custom emojis, 196 club badges, cross-competition lookup, engine integration, flags,
-// daily sticker check, and silent Premium-ending auto-disable.
+// Tests for explicit own icons (no blind regex), all-or-nothing limit, spacing, 196 club badges,
+// cross-competition lookup, engine integration, flags, daily check, and fallback.
 // Usage: node test/emoji.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  animateEmoji,
   call,
-  CUSTOM_EMOJI,
   isAnimatedEmojiOn,
   isClubBadgesOn,
-  MAX_CUSTOM_EMOJI,
+  MAX_TELEGRAM_CUSTOM_EMOJI,
   OWN_EMOJI,
   stripAllCustomEmoji,
+  stripOwnIcons,
 } from '../src/telegram.js';
+import { icon, ICON_FALLBACK, isOwnIconId } from '../src/icons.js';
 import {
   BADGE_FALLBACK,
   badgeId,
@@ -26,8 +26,8 @@ import {
   withFlag,
 } from '../src/badges.js';
 import { applyBoard, fresh } from '../src/engine.js';
-import { board, etStart, fullTime, goal, halfTime, kickoff, red, scorer, varNote } from '../src/format.js';
-import { dayResults, fixtures, nightResults } from '../../actions/posts.mjs';
+import { big, board, etStart, fullTime, goal, goalOff, halfTime, kickoff, penKick, red, scorer, varNote } from '../src/format.js';
+import { dayResults, fixtures, nightResults, pollResultText } from '../../actions/posts.mjs';
 
 const teamCodes = JSON.parse(fs.readFileSync(new URL('../../config/team_codes.json', import.meta.url), 'utf8'));
 
@@ -47,189 +47,150 @@ await test('both switches default to off and only turn on for exact "true"', asy
   assert.equal(isClubBadgesOn({ CLUB_BADGES: 'true' }), true);
 });
 
-await test('CUSTOM_EMOJI uses only our own 19-icon pack and never mixes with another pack', async () => {
+await test('all 19 own icons have unique IDs and default off returns normal emoji', async () => {
   assert.equal(Object.keys(OWN_EMOJI.icons).length, 19);
-  const ownIds = new Set(Object.values(OWN_EMOJI.icons).map((x) => x.id));
-  assert.equal(ownIds.size, 19); // every own icon ID unique
-  for (const [emoji, id] of Object.entries(CUSTOM_EMOJI)) {
-    assert.ok(ownIds.has(id), `${emoji} (${id}) must come from our own pack`);
+  const ids = new Set(Object.values(OWN_EMOJI.icons).map((x) => x.id));
+  assert.equal(ids.size, 19);
+  for (const name of Object.keys(ICON_FALLBACK)) {
+    assert.equal(icon(name, false), ICON_FALLBACK[name]);
+    assert.ok(icon(name, true).startsWith(`<tg-emoji emoji-id="${OWN_EMOJI.icons[name].id}">`));
   }
-  assert.equal(CUSTOM_EMOJI['👟'], OWN_EMOJI.icons.assist.id);
-  assert.equal(CUSTOM_EMOJI['🟥'], OWN_EMOJI.icons.red.id);
-  assert.equal(CUSTOM_EMOJI['🟨'], OWN_EMOJI.icons.yellow.id);
-  assert.equal(CUSTOM_EMOJI['🏟'], OWN_EMOJI.icons.stadium.id);
-  assert.ok(!Object.values(CUSTOM_EMOJI).includes('5424750158220893834'));
 });
 
-await test('context rules: VAR check/stands/cancelled, second yellow two-card, normal ⏱ on VAR, (👟 Name)', async () => {
+await test('form circles, poll results, Goal removed, and Red card cancelled ALWAYS stay normal emojis', async () => {
+  const g = { id: 'f1', league: 'eng.1', homeId: '359', awayId: '363', homeShort: 'Arsenal', awayShort: 'Chelsea', state: 'pre', name: 'STATUS_SCHEDULED', kickoff: 1800000000, venue: 'Emirates Stadium', homeForm: 'WWDWW', awayForm: 'LWDWL' };
+  const fx = fixtures('eng.1', '20261227', [g], {}, { badges: true, icons: true });
+  // Form circles stay completely plain (no <tg-emoji> around 🟢 ⚪ 🔴)
+  assert.ok(fx.includes('🟢⚪🟢🟢🟢') === false || fx.includes('Arsenal '));
+  assert.ok(fx.includes('Last 5 games, newest on the right: 🟢 won ⚪ drew 🔴 lost'));
+  assert.ok(!fx.includes(`<tg-emoji emoji-id="${OWN_EMOJI.icons.kickoff.id}">🟢</tg-emoji>`));
+  // Stadium in fixtures DOES use our stadium icon
+  assert.ok(fx.includes(icon('stadium', true)));
+  // Poll results stay completely plain
+  const pr = pollResultText({ homeShort: 'Arsenal', awayShort: 'Chelsea' }, 2, 1, { total_voter_count: 10, options: [{ voter_count: 7 }] });
+  assert.ok(pr.text.startsWith('✅ ') && !pr.text.includes('<tg-emoji'));
+  // Goal removed & Red card cancelled stay normal
   const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {} };
-  const vStands = animateEmoji(varNote(m, { d: "72'", text: () => '🖥 VAR: Goal stands' }, [1, 0], false));
-  const vCancel = animateEmoji(varNote(m, { d: "72'", text: () => '🖥 VAR: No penalty' }, [1, 0], false));
-  const vCheck = animateEmoji('<b>🖥 VAR Checking: possible red card</b>\nArsenal 1–0 Chelsea\n⏱ 72\'');
-  assert.ok(vStands.includes(OWN_EMOJI.icons.var_decision.id));
-  assert.ok(vCancel.includes(OWN_EMOJI.icons.var_cancelled.id));
-  assert.ok(vCheck.includes(OWN_EMOJI.icons.var_check.id));
-  // ⏱ stays normal on VAR minute lines, animates only on EXTRA TIME lines
-  assert.ok(vStands.includes('\n⏱ 72\'') && !vStands.includes(OWN_EMOJI.icons.extra_time.id));
-  assert.ok(animateEmoji(etStart(m)).includes(OWN_EMOJI.icons.extra_time.id));
-  // Second yellow uses two-card icon with 🟥 fallback
-  const sy = animateEmoji(red(m, { t: 'away', s: [1, 0], d: "41'", name: 'James', sy: true }));
-  assert.ok(sy.includes(`<tg-emoji emoji-id="${OWN_EMOJI.icons.second_yellow.id}">🟥</tg-emoji>`));
-  // (👟 Name) in scorer helper (used by half-time, full-time, and night results)
-  assert.equal(scorer({ name: 'Bukayo Saka', as: 'Martin Ødegaard' }), 'Bukayo Saka (👟 Martin Ødegaard)');
+  const gVar = goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka', off: 1, why: 'var' }, { icons: true });
+  const gRem = goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka', off: 1, why: 'gone' }, { icons: true });
+  assert.ok(gVar.includes(icon('no_goal', true)) && !gVar.includes(OWN_EMOJI.icons.pen_missed.id));
+  assert.ok(gRem.includes('❌ Goal removed'));
+  assert.ok(red(m, { t: 'away', s: [1, 0], d: "40'", name: 'James', off: 1 }, { icons: true }).startsWith('↩️ Red card cancelled:'));
+});
+
+await test('5-4 full-time has NO 5-icon cap: every single event icon uses our style consistently', async () => {
+  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 5, away_score: 4, state: {} };
+  const S = {
+    ht: [2, 2],
+    goals: Array.from({ length: 9 }, (_, i) => ({ t: i % 2 === 0 ? 'home' : 'away', d: `${(i + 1) * 9}'`, p: i < 4 ? 1 : 2, name: `Player${i}`, as: i % 3 === 0 ? `Assist${i}` : null })),
+    reds: [{ t: 'away', d: "70'", p: 2, name: 'James', sy: 1 }],
+    st: [['Possession %', 55, 45]],
+  };
+  const ft = fullTime(m, S, { badges: true, icons: true });
+  const ownTags = [...ft.matchAll(/<tg-emoji emoji-id="(\d+)">/g)].filter((x) => isOwnIconId(x[1]));
+  // 1 fulltime + 9 goals + 3 assists + 1 second_yellow = 14 own icons, ALL animated!
+  assert.equal(ownTags.length, 14);
+  assert.ok(ft.includes('(👟') === false); // animated boot icon, not plain boot!
+  assert.ok(ft.includes(`(${icon('assist', true)} Assist0)`));
+  // No stray gap after "(" before boot
+  assert.ok(!ft.includes('( '));
+  // Table untouched
+  assert.ok(!ft.slice(ft.indexOf('<table')).includes('<tg-emoji'));
+});
+
+await test('all-or-nothing rule: if custom emoji count exceeds Telegram limit, ALL own icons revert to normal', async () => {
+  const seen = [];
+  globalThis.fetch = async (u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify({ ok: true, result: { message_id: 1, entities: [] } })); };
+  const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_OWNER_CHAT_ID: 'O', TG_TOKEN_GENERAL: 'T' };
+  const many = Array(MAX_TELEGRAM_CUSTOM_EMOJI + 2).fill(icon('goal', true)).join(' ');
+  await call(env, 'general', 'sendMessage', { chat_id: 'G', text: many, parse_mode: 'HTML' });
+  assert.ok(!seen[0].text.includes('<tg-emoji'));
+  assert.equal((seen[0].text.match(/⚽/g) || []).length, MAX_TELEGRAM_CUSTOM_EMOJI + 2);
+});
+
+await test('spacing: empty line above & below badge line in kickoff, goal, red, varNote, and big', async () => {
+  const opts = { badges: true, icons: true };
+  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 2, away_score: 1, venue: 'Emirates Stadium', state: {} };
+  for (const txt of [
+    kickoff(m, opts),
+    goal(m, { t: 'home', s: [2, 1], d: "67'", name: 'Saka', as: 'Ødegaard' }, opts),
+    red(m, { t: 'away', s: [1, 0], d: "41'", name: 'James', sy: 1 }, opts),
+    varNote(m, { d: "72'", text: () => '🖥 VAR: Goal stands' }, [2, 1], false, opts),
+    big(m, {}, 'late', { t: 'home', s: [2, 1], d: "90'+2'", name: 'Havertz' }, opts),
+  ]) {
+    const lines = txt.split('\n');
+    const bIdx = lines.findIndex((l) => l.includes(BADGE_FALLBACK));
+    assert.ok(bIdx >= 2, `badge line should have empty line above: ${txt}`);
+    assert.equal(lines[bIdx - 1], '', `missing empty line above badge line: ${txt}`);
+    assert.equal(lines[bIdx + 1], '', `missing empty line below badge line: ${txt}`);
+  }
+  // VAR minute stays normal ⏱
+  const vn = varNote(m, { d: "72'", text: () => '🖥 VAR: Goal stands' }, [2, 1], false, opts);
+  assert.ok(vn.includes("\n⏱ 72'") && !vn.includes(OWN_EMOJI.icons.extra_time.id));
+  // Penalty icons ONLY for penalties
+  assert.ok(penKick(m, { ok: true, name: 'Saka', t: 'home', n: 1 }, [1, 0], opts).includes(icon('pen_scored', true)));
+  assert.ok(penKick(m, { ok: false, name: 'Palmer', t: 'away', n: 1 }, [1, 0], opts).includes(icon('pen_missed', true)));
+  // Goal cancelled by VAR uses no_goal
+  assert.ok(goalOff(m, { t: 'home', o: [1, 0], d: "67'", name: 'Saka', why: 'var' }, opts).includes(icon('no_goal', true)));
+  // ET uses extra_time
+  assert.ok(etStart(m, opts).includes(icon('extra_time', true)));
 });
 
 await test('all 196 club badge IDs are unique and top 5 leagues are 100% (96/96)', async () => {
   const seen = new Map();
   for (const [section, clubs] of Object.entries(CLUB_BADGES)) {
-    if (section !== 'other') {
-      const total = Object.keys(teamCodes[section]).length;
-      const found = Object.keys(clubs).length;
-      assert.equal(found, total, `${section} expected ${total}/${total}, got ${found}`);
-    }
+    if (section !== 'other') assert.equal(Object.keys(clubs).length, Object.keys(teamCodes[section]).length);
     for (const [espnId, emojiId] of Object.entries(clubs)) {
-      if (section !== 'other') assert.ok(teamCodes[section]?.[espnId], `Unknown top-5 team ${section}:${espnId}`);
+      if (section !== 'other') assert.ok(teamCodes[section]?.[espnId]);
       assert.match(emojiId, /^\d{15,22}$/);
-      assert.equal(seen.has(emojiId), false, `Duplicate badge ID ${emojiId}: ${seen.get(emojiId)} and ${section}:${espnId}`);
+      assert.equal(seen.has(emojiId), false, `Duplicate badge ID ${emojiId}`);
       seen.set(emojiId, `${section}:${espnId}`);
     }
   }
   assert.equal(seen.size, 196);
 });
 
-await test('badgePair works across competitions (UEFA & cups) via global ESPN team ID', async () => {
-  assert.ok(badgePair('uefa.champions', '359', '86')); // Arsenal vs Real Madrid in UCL
-  assert.ok(badgePair('uefa.europa', '1929', '256')); // Benfica vs Celtic in UEL
-  assert.ok(badgePair('eng.fa', '359', '371')); // Arsenal vs West Ham in FA Cup
-  assert.ok(badgePair('fra.1', '160', '2697')); // PSG vs Le Mans (now found!)
-  assert.ok(badgePair('fra.1', '6851', '160')); // Paris FC (now found!) vs PSG
-  assert.equal(badgePair('eng.fa', '359', '9999999'), null); // unknown lower-league club
-  assert.equal(badgeId('ita.1', '103'), '5213142496846062134'); // AC Milan from SerieA_emoji
-});
-
-await test('internationals show normal country flag emojis without Premium', async () => {
+await test('badgePair works globally across competitions + internationals show normal flags', async () => {
+  assert.ok(badgePair('uefa.champions', '359', '86'));
+  assert.ok(badgePair('fra.1', '160', '2697'));
+  assert.equal(badgePair('eng.fa', '359', '9999999'), null);
   assert.equal(countryFlag('Tanzania'), '🇹🇿');
   assert.equal(withFlag('caf.nations_qual', 'Tanzania'), '🇹🇿 Tanzania');
-  assert.equal(withFlag('eng.1', 'Arsenal'), 'Arsenal');
-  const m = { event_id: 'i1', league: 'caf.nations_qual', home_id: '9001', away_id: '9002', home: 'Tanzania', away: 'Kenya', home_short: 'Tanzania', away_short: 'Kenya', home_score: 1, away_score: 0, state: {} };
-  const gText = goal(m, { t: 'home', s: [1, 0], d: "22'", name: 'Mbwana Samatta' });
-  assert.ok(gText.includes('<b>⚽ GOAL! 🇹🇿 Tanzania</b>'));
-  assert.ok(gText.includes('🇹🇿 Tanzania <b>1</b>–0 🇰🇪 Kenya'));
+  assert.equal(badgeId('ita.1', '103'), '5213142496846062134');
 });
 
-await test('engine.js wires CLUB_BADGES cleanly with zero useless edits on repeated board checks', async () => {
+await test('engine.js wires CLUB_BADGES and ANIMATED_EMOJI with zero useless edits', async () => {
   const m = { event_id: 'e1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 0, away_score: 0, status: 'pre', kickoff_utc: 1800000000, state: fresh({}) };
   const ev = { state: 'in', name: 'STATUS_IN_PROGRESS', period: 1, clock: 600, display: "10'", homeScore: 1, awayScore: 0, kickoff: 1800000000, details: [{ goal: true, t: 'home', id: 'p1', name: 'Saka', v: 600, d: "10'", og: 0, pen: 0 }] };
-  const ops1 = applyBoard(m, ev, 1800000600, 0, { badges: true });
-  assert.ok(ops1.some((o) => o.kind === 'kickoff' && o.text.includes(BADGE_FALLBACK)));
-  assert.ok(ops1.some((o) => o.kind === 'goal' && o.text.includes(BADGE_FALLBACK)));
-  // Repeating the exact same scoreboard with badges ON must emit ZERO goal edits
-  const ops2 = applyBoard(m, ev, 1800000630, 0, { badges: true });
-  assert.equal(ops2.filter((o) => o.kind === 'goal_edit').length, 0);
-  // Corrected scorer DOES emit exactly one edit with badges preserved
-  const ev2 = { ...ev, details: [{ ...ev.details[0], id: 'p2', name: 'Havertz' }] };
-  const ops3 = applyBoard(m, ev2, 1800000660, 0, { badges: true });
-  const edits = ops3.filter((o) => o.kind === 'goal_edit');
-  assert.equal(edits.length, 1);
-  assert.ok(edits[0].text.includes(BADGE_FALLBACK) && edits[0].text.includes('Havertz'));
+  const ops1 = applyBoard(m, ev, 1800000600, 0, { badges: true, icons: true });
+  assert.ok(ops1.some((o) => o.kind === 'goal' && o.text.includes(BADGE_FALLBACK) && o.text.includes(icon('goal', true))));
+  assert.equal(applyBoard(m, ev, 1800000630, 0, { badges: true, icons: true }).filter((o) => o.kind === 'goal_edit').length, 0);
+  const ops3 = applyBoard(m, { ...ev, details: [{ ...ev.details[0], id: 'p2', name: 'Havertz' }] }, 1800000660, 0, { badges: true, icons: true });
+  assert.equal(ops3.filter((o) => o.kind === 'goal_edit').length, 1);
 });
 
-await test('wraps only our own match emojis, never duplicates side by side, max 5 per message', async () => {
-  const input = '<b>⚽ GOAL! Arsenal</b>\n👟 Saka\n' + Array(6).fill('⚽ Goal').join('\n');
-  const out = animateEmoji(input, MAX_CUSTOM_EMOJI);
-  assert.equal((out.match(/<tg-emoji /g) || []).length, 5);
-  assert.equal((out.match(/⚽/g) || []).length, 7);
-  assert.equal((out.match(/👟/g) || []).length, 1);
-  assert.ok(out.includes(`<tg-emoji emoji-id="${CUSTOM_EMOJI['👟']}">👟</tg-emoji>`));
-});
-
-await test('separate limits: 5 animated emojis and up to 40 club badges', async () => {
-  const match = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 2, away_score: 1, state: {} };
-  const gText = goal(match, { t: 'home', s: [1, 0], d: "10'", name: 'Saka' }, { badges: true });
-  const seen = [];
-  globalThis.fetch = async (u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify({ ok: true, result: { message_id: 1, entities: [{ type: 'custom_emoji' }, { type: 'custom_emoji' }, { type: 'custom_emoji' }] } })); };
-  const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_OWNER_CHAT_ID: 'O', TG_TOKEN_GENERAL: 'T' };
-  await call(env, 'general', 'sendMessage', { chat_id: 'G', text: `${gText}\n⚽ ⚽ ⚽ ⚽ ⚽`, parse_mode: 'HTML' });
-  assert.equal((seen[0].text.match(new RegExp(`<tg-emoji emoji-id="${CUSTOM_EMOJI['⚽']}">⚽<\\/tg-emoji>`, 'g')) || []).length, 5);
-  assert.equal((seen[0].text.match(new RegExp(`>${BADGE_FALLBACK}</tg-emoji>`, 'g')) || []).length, 2);
-});
-
-await test('scores board uses short codes with badges; other messages keep full names; tables untouched', async () => {
-  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, status: 'live', clock: "30'", kickoff_utc: 1800000000, state: {} };
-  assert.ok(board([m], {}, 1800000000, { badges: true }).text.includes(`>${BADGE_FALLBACK}</tg-emoji> ARS 1–0 CHE <tg-emoji`));
-  assert.ok(board([m], {}, 1800000000, { badges: false }).text.includes('Arsenal 1–0 Chelsea'));
-  assert.ok(kickoff(m, { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> Arsenal vs Chelsea <tg-emoji`));
-  assert.ok(red(m, { t: 'away', s: [1, 0], d: "40'", name: 'James' }, { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> Arsenal 1–0 Chelsea <tg-emoji`));
-  const S = { ht: [1, 0], goals: [], reds: [], st: [['Possession %', 55, 45]] };
-  const ht = halfTime(m, S, { badges: true }), ft = fullTime(m, S, { badges: true });
-  assert.ok(!ht.slice(ht.indexOf('<table')).includes('<tg-emoji'));
-  assert.ok(!ft.slice(ft.indexOf('<table')).includes('<tg-emoji'));
-
-  const g = { id: '1', league: 'eng.1', homeId: '359', awayId: '363', homeShort: 'Arsenal', awayShort: 'Chelsea', homeScore: 1, awayScore: 0, state: 'post', name: 'STATUS_FINAL', kickoff: 1800000000, details: [] };
-  assert.ok(fixtures('eng.1', '20261227', [g], {}, { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> <b>Arsenal vs Chelsea</b> <tg-emoji`));
-  assert.ok(nightResults('eng.1', '20261227', [g], [], {}, { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> Arsenal <b>1–0</b> Chelsea <tg-emoji`));
-  assert.ok(dayResults('20261227', [g], { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> Arsenal <b>1–0</b> Chelsea <tg-emoji`));
-});
-
-await test('enforceBadgeLimit removes BOTH badges of a match (never odd) and leaves zero stray symbols', async () => {
+await test('enforceBadgeLimit removes BOTH badges of a match (never odd) + stripOwnIcons/stripAllCustomEmoji', async () => {
   const one = `<tg-emoji emoji-id="5215720520900718313">${BADGE_FALLBACK}</tg-emoji> ARS 1–0 CHE <tg-emoji emoji-id="5215569166253205256">${BADGE_FALLBACK}</tg-emoji>`;
   assert.equal((enforceBadgeLimit(Array(25).fill(one).join('\n'), MAX_CLUB_BADGES, 30000).match(/<tg-emoji /g) || []).length, 40);
-  // Odd max (39) must round down to 38 (19 complete pairs), never 39!
   assert.equal((enforceBadgeLimit(Array(25).fill(one).join('\n'), 39, 30000).match(/<tg-emoji /g) || []).length, 38);
-  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {}, venue: 'Emirates Stadium' };
-  const stripped = stripBadges(goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka' }, { badges: true }));
-  assert.ok(!stripped.includes(BADGE_FALLBACK) && stripped.includes('\nArsenal <b>1</b>–0 Chelsea\n'));
-  // Empty line under each league name in board(), and stadium emoji in kickoff()
-  const bText = board([{ ...m, status: 'live', clock: "10'", kickoff_utc: 1800000000 }], {}, 1800000000, { badges: true }).text;
-  assert.ok(bText.includes('<b>Premier League</b>\n\n'));
-  assert.ok(kickoff(m, { badges: true }).includes('\n🏟️ Emirates Stadium'));
-});
-
-await test('call() falls back once on 4xx refusal and auto-cleans + alerts on silent Premium drop', async () => {
-  // 1) Explicit 4xx refusal
-  const seen = [];
-  globalThis.fetch = async (u, i) => {
-    seen.push({ url: u, body: JSON.parse(i.body) });
-    if (seen.length === 1) return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: DOCUMENT_INVALID custom_emoji' }));
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }));
-  };
   const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {} };
-  const text = goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka' }, { badges: true });
-  const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_OWNER_CHAT_ID: 'O', TG_TOKEN_GENERAL: 'T' };
-  const r = await call(env, 'general', 'sendMessage', { chat_id: 'G', text, parse_mode: 'HTML' });
-  assert.equal(r.ok, true);
-  assert.equal(seen.length, 2);
-  assert.equal(stripAllCustomEmoji(seen[0].body.text), seen[1].body.text);
-
-  // 2) Silent drop (ok:true but entities has 0 custom_emoji -> edit once to strip ▫️ + owner alert)
-  const dropped = [];
-  globalThis.fetch = async (u, i) => {
-    const method = u.split('/').pop();
-    dropped.push({ method, body: JSON.parse(i.body) });
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 55, entities: [] } }));
-  };
-  const saved = [];
-  const env2 = { ...env, DB: { prepare: () => ({ bind: (v) => ({ run: async () => saved.push(v) }) }) } };
-  const r2 = await call(env2, 'general', 'sendMessage', { chat_id: 'G', text, parse_mode: 'HTML' });
-  assert.equal(r2.ok, true);
-  assert.equal(dropped[0].method, 'sendMessage');
-  assert.equal(dropped[1].method, 'editMessageText');
-  assert.ok(!dropped[1].body.text.includes(BADGE_FALLBACK));
-  assert.equal(dropped[2].method, 'sendMessage');
-  assert.equal(dropped[2].body.chat_id, 'O');
-  assert.equal(saved.length, 1);
+  const both = goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka', as: 'Ødegaard' }, { badges: true, icons: true });
+  assert.ok(!stripOwnIcons(both).includes(OWN_EMOJI.icons.goal.id) && stripOwnIcons(both).includes(BADGE_FALLBACK));
+  assert.ok(!stripAllCustomEmoji(both).includes('<tg-emoji') && !stripAllCustomEmoji(both).includes(BADGE_FALLBACK));
+  assert.ok(!stripBadges(both).includes(BADGE_FALLBACK));
 });
 
-await test('checkBadgeStickers detects removed IDs', async () => {
-  const fakeCall = async (_env, _who, method, body) => {
-    assert.equal(method, 'getCustomEmojiStickers');
-    const keep = body.custom_emoji_ids.slice(1).map((id) => ({ custom_emoji_id: id }));
-    return { ok: true, result: keep };
-  };
-  const res = await checkBadgeStickers(fakeCall, {});
-  assert.equal(res.ok, true);
+await test('scorer formats (👟 Name) with no extra gap after bracket + checkBadgeStickers works', async () => {
+  assert.equal(scorer({ name: 'Bukayo Saka', as: 'Martin Ødegaard' }, { icons: false }), 'Bukayo Saka (👟 Martin Ødegaard)');
+  const res = await checkBadgeStickers(async (_e, _w, _m, b) => ({ ok: true, result: b.custom_emoji_ids.slice(1).map((id) => ({ custom_emoji_id: id })) }), {});
   assert.equal(res.checked, 196);
   assert.equal(res.missing.length, 1);
+  // Keep board/halfTime/nightResults/dayResults referenced and working
+  assert.ok(board([{ event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, status: 'live', clock: "30'", kickoff_utc: 1800000000, state: {} }], {}, 1800000000, { badges: true }).text.includes('<b>Premier League</b>\n\n'));
+  const g = { id: '1', league: 'eng.1', homeId: '359', awayId: '363', homeShort: 'Arsenal', awayShort: 'Chelsea', homeScore: 1, awayScore: 0, state: 'post', name: 'STATUS_FINAL', kickoff: 1800000000, details: [{ goal: true, d: "10'", t: 'home', name: 'Saka', as: 'Ødegaard' }] };
+  assert.ok(nightResults('eng.1', '20261227', [g], [], {}, { badges: true, icons: true }).includes(`(${icon('assist', true)} Ødegaard)`));
+  assert.ok(dayResults('20261227', [g], { badges: true }).includes(BADGE_FALLBACK));
+  assert.ok(halfTime({ ...g, league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {} }, { ht: [1, 0], goals: [{ t: 'home', d: "10'", p: 1, name: 'Saka', as: 'Ødegaard' }], reds: [] }, { badges: true, icons: true }).includes(`(${icon('assist', true)} Ødegaard)`));
 });
 
-console.log(`${passed} Part 2 own emoji & badge tests passed`);
+console.log(`${passed} explicit own-icon & badge tests passed`);

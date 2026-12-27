@@ -133,35 +133,36 @@ def frame_goal(t):
 def frame_assist(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    # Real low-cut football boot seen from the side, large, kicking the ball
-    swing = math.sin(min(1.0, t / 0.48) * math.pi)
-    kp = ease(max(0.0, (t - 0.20) / 0.58))
-    # Ball
-    bx = 266 + 66 * kp
-    by = 236 - 86 * math.sin(kp * math.pi * 0.85)
-    ball(d, bx, by, 68, rot=kp * 2 * math.pi)
-    # Low-cut boot (side profile, unbranded, bold blue with white sole & studs)
-    ox = -22 + 34 * swing
-    oy = 16 - 12 * swing
+    # Larger plain low-cut boot (NO stripes, NO brand marks) with visible studs, ball close to toe, filling the frame
+    swing = math.sin(min(1.0, t / 0.5) * math.pi)
+    kp = ease(max(0.0, (t - 0.25) / 0.55))
+    # Ball right near the toe box, lifting gently on kick
+    bx = 294 + 34 * kp
+    by = 232 - 58 * math.sin(kp * math.pi * 0.85)
+    ball(d, bx, by, 72, rot=kp * 2 * math.pi)
+    # Plain royal-blue boot filling left/center
+    ox = -12 + 28 * swing
+    oy = 10 - 10 * swing
     boot = [
-        (36 + ox, 186 + oy),   # heel top
-        (78 + ox, 186 + oy),   # ankle collar dip
-        (112 + ox, 206 + oy),  # low-cut collar
-        (146 + ox, 174 + oy),  # tongue
-        (190 + ox, 212 + oy),  # instep
-        (246 + ox, 250 + oy),  # toe box
-        (254 + ox, 286 + oy),  # toe tip
-        (32 + ox, 286 + oy),   # heel base
+        (20 + ox, 152 + oy),   # heel top
+        (82 + ox, 152 + oy),   # ankle back
+        (114 + ox, 196 + oy),  # low-cut collar dip
+        (162 + ox, 174 + oy),  # tongue
+        (232 + ox, 224 + oy),  # plain vamp (no stripes)
+        (264 + ox, 256 + oy),  # toe box
+        (268 + ox, 294 + oy),  # toe bottom
+        (18 + ox, 294 + oy),   # heel bottom
     ]
     d.polygon(boot, fill=BLUE, outline=INK, width=16)
-    # White soleplate
-    d.rounded_rectangle([32 + ox, 274 + oy, 252 + ox, 300 + oy], radius=10, fill=WHITE, outline=INK, width=10)
-    # Studs (4 firm-ground studs)
-    for sx in (48, 96, 178, 224):
-        d.polygon([(sx + ox, 298 + oy), (sx + 18 + ox, 298 + oy), (sx + 14 + ox, 326 + oy), (sx + 4 + ox, 326 + oy)], fill=INK)
-    # Simple white lace stripes on instep
-    for lx, ly in ((152, 202), (170, 216), (188, 230)):
-        d.line([lx + ox, ly + oy, lx + 12 + ox, ly - 10 + oy], fill=WHITE, width=10)
+    # Plain white soleplate + 4 thick studs
+    d.rounded_rectangle([18 + ox, 282 + oy, 266 + ox, 310 + oy], radius=12, fill=WHITE, outline=INK, width=10)
+    for sx in (36, 94, 176, 232):
+        d.polygon([
+            (sx + ox, 308 + oy),
+            (sx + 24 + ox, 308 + oy),
+            (sx + 18 + ox, 344 + oy),
+            (sx + 6 + ox, 344 + oy),
+        ], fill=INK)
     return im
 
 
@@ -222,9 +223,21 @@ def frame_yellow(t):
 
 def frame_second_yellow(t):
     im = Image.new("RGBA", (S, S), CLEAR)
-    fan = ease(min(1.0, t / 0.5)) * (1.0 if t < 0.78 else max(0.0, (1.0 - t) / 0.22))
-    im.alpha_composite(draw_card(None, 200 - 46 * fan, 210, 152, 214, YELLOW, YELLOW_DARK, angle=-14 * fan))
-    im.alpha_composite(draw_card(None, 200 + 46 * fan, 192, 152, 214, YELLOW, YELLOW_DARK, angle=14 * fan))
+    # Two yellow cards fan out (0..0.48), merge/flip into one bold RED card (0.48..1.0), ending on red!
+    if t < 0.45:
+        fan = ease(t / 0.35)
+        im.alpha_composite(draw_card(None, 200 - 52 * fan, 206, 158, 222, YELLOW, YELLOW_DARK, angle=-14 * fan))
+        im.alpha_composite(draw_card(None, 200 + 52 * fan, 196, 158, 222, YELLOW, YELLOW_DARK, angle=14 * fan))
+    elif t < 0.62:
+        p = ease((t - 0.45) / 0.17)
+        # Cards snap together and turn red
+        im.alpha_composite(draw_card(None, 200 - 52 * (1 - p), 206, 158, 222, YELLOW, YELLOW_DARK, angle=-14 * (1 - p)))
+        r_card = draw_card(None, 200 + 52 * (1 - p), 196, 158 + 38 * p, 222 + 44 * p, RED, RED_DARK, angle=14 * (1 - p))
+        im.alpha_composite(r_card)
+    else:
+        # Ends solidly on a single crisp red card
+        settle = 10 * math.sin(min(1.0, (t - 0.62) / 0.38) * math.pi)
+        im.alpha_composite(draw_card(None, 200, 200 - settle, 196, 266, RED, RED_DARK, angle=0))
     return im
 
 
@@ -296,23 +309,27 @@ def frame_var_cancelled(t):
 def frame_stadium(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    # Floodlight glow turning on smoothly (0.2 -> 1.0 -> 0.5)
-    glow = 0.25 + 0.75 * math.sin(t * math.pi)
-    ga = int(190 * glow)
-    for lx in (90, 310):
-        # Pole
-        d.line([lx, 176, lx, 86], fill=WHITE, width=22)
-        d.line([lx, 176, lx, 86], fill=INK, width=8)
-        # Light cone
-        d.polygon([(lx, 96), (lx - 58, 220), (lx + 58, 220)], fill=(253, 224, 71, int(ga * 0.45)))
-        # Floodlight lamp head
-        d.rounded_rectangle([lx - 26, 68, lx + 26, 102], radius=10, fill=YELLOW if glow > 0.4 else SLATE, outline=INK, width=8)
-    # Stadium bowl (flat geometric, unbranded)
-    d.rounded_rectangle([38, 176, 362, 326], radius=48, fill=SLATE, outline=INK, width=16)
-    d.ellipse([64, 212, 336, 304], fill=GREEN_DARK, outline=WHITE, width=10)
-    # Center pitch line
-    d.line([200, 218, 200, 298], fill=WHITE, width=8)
-    d.ellipse([172, 240, 228, 276], outline=WHITE, width=8)
+    # Big oval stadium seen from the front with clear tiered stands, glowing floodlights, filling the picture
+    glow = 0.45 + 0.55 * math.sin(t * math.pi)
+    # Floodlight towers left & right behind the bowl
+    for lx in (72, 328):
+        # Soft light beams sweeping onto pitch
+        d.polygon([(lx, 84), (lx - 44, 240), (lx + 44, 240)], fill=(253, 224, 71, int(110 * glow)))
+        d.line([lx, 180, lx, 80], fill=INK, width=22)
+        d.line([lx, 180, lx, 80], fill=WHITE, width=8)
+        d.rounded_rectangle([lx - 34, 48, lx + 34, 90], radius=12, fill=YELLOW if glow > 0.55 else GOLD, outline=INK, width=10)
+    # Outer oval stadium shell (front elevation)
+    d.ellipse([18, 128, 382, 354], fill=SLATE, outline=INK, width=18)
+    # Upper stand tier (light concrete rim)
+    d.ellipse([36, 146, 364, 330], fill=(203, 213, 225, 255), outline=INK, width=10)
+    # Lower stand tier (front curved seating bowl with clear row stripes)
+    d.ellipse([54, 174, 346, 316], fill=BLUE_DARK, outline=INK, width=10)
+    d.arc([68, 190, 332, 304], start=10, end=170, fill=(147, 197, 253, 255), width=8)
+    d.arc([82, 206, 318, 294], start=10, end=170, fill=(147, 197, 253, 255), width=6)
+    # Bright green pitch visible in the center of the oval
+    d.ellipse([86, 198, 314, 296], fill=GREEN_DARK, outline=WHITE, width=10)
+    d.line([200, 204, 200, 290], fill=WHITE, width=8)
+    d.ellipse([172, 226, 228, 268], outline=WHITE, width=8)
     return im
 
 

@@ -93,7 +93,7 @@ function ruleOut(m, S, g, why, now) {
     k.e = (k.e || 0) + 1;
     return op('moments_edit', 'edit', `${k.k}:e${k.e}`, F.momentsHeader(m, ['home', 'away'].map((t) => left.filter((x) => x.t === t).length)), { target: k.k, topic: 'live', at: F.order(g) });
   });
-  return [...wrong, op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, renderGoal, goalKey(m, g), 'goal')];
+  return [...wrong, op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g, _fmt), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, renderGoal, goalKey(m, g), 'goal')];
 }
 
 // Big moments go to the General topic, at most one per match and type. Each is drawn again whenever the goal or card
@@ -107,7 +107,7 @@ function bigMoments(m, S) {
     // After a ruled-out goal, one real one of the same type may still follow.
     const type = kept[kind] && source(kept[kind]).off ? `${kind}2` : kind;
     if (kept[type] || x.q || x.off) return;
-    const text = F.big(m, S, kind, x);
+    const text = F.big(m, S, kind, x, _fmt);
     kept[type] = { n: x.n ?? null, r: x.k ?? null, t: x.t, down: x.down, h: hash(text) };
     ops.push(op('big', 'post', key(type), (x.gl ? F.LATE : '') + text, { ...o(prio), ...(x.gl && { late: 1 }) }));
   };
@@ -145,7 +145,7 @@ function bigMoments(m, S) {
     }
   }
   for (const [type, b] of Object.entries(kept)) {
-    const text = F.big(m, S, type.replace('2', ''), source(b)), h = hash(text);
+    const text = F.big(m, S, type.replace('2', ''), source(b), _fmt), h = hash(text);
     if (h === b.h) continue;
     b.h = h; b.e = (b.e || 0) + 1;
     ops.push(op('big_edit', 'edit', `${key(type)}:e${b.e}`, text, { target: key(type), ...o(1) }));
@@ -196,7 +196,7 @@ function _applyBoard(m, ev, now, gap = 0) {
   }
   if (isEt && !S.etStart && (ev.period === 3 || /FIRST_HALF_EXTRA|EXTRA_TIME/i.test(ev.name))) {
     S.etStart = 1;
-    ops.push(op('et_start', 'post', `${m.event_id}:et`, F.etStart(m), { at: 9090 }));
+    ops.push(op('et_start', 'post', `${m.event_id}:et`, F.etStart(m, _fmt), { at: 9090 }));
   }
   if (isEtHt && !S.etHt) {
     S.etHt = 1;
@@ -507,7 +507,7 @@ function _applySummary(m, s, now) {
     // VAR decisions also go to the main topic, unless the penalty goal they led to is already there.
     const after = (y) => !y.q && F.order(y) >= x.at;
     if (/penalty/i.test(x.p.text) && S.goals.some((g) => g.pen && after(g))) continue;
-    ops.push(op('var', 'post', `${m.event_id}:var:${x.ids[0]}`, F.varNote(m, x, tally(S), [...S.goals, ...S.reds].some((y) => after(y) && F.order(y) > x.at)), { at: x.at }));
+    ops.push(op('var', 'post', `${m.event_id}:var:${x.ids[0]}`, F.varNote(m, x, tally(S), [...S.goals, ...S.reds].some((y) => after(y) && F.order(y) > x.at), _fmt), { at: x.at }));
   }
   send();
   ops.unshift(...live);
@@ -528,7 +528,7 @@ function _applySummary(m, s, now) {
       if (S.kicks.includes(k.id)) continue;
       S.kicks.push(k.id);
       if (m.status !== 'ft' || S.ftWait) {
-        ops.push(op('pen_kick', 'post', `${m.event_id}:pen:${k.id}`, F.penKick(m, k, [ph, pa]), { topic: 'live', solo: 1, at: 12100 + idx }));
+        ops.push(op('pen_kick', 'post', `${m.event_id}:pen:${k.id}`, F.penKick(m, k, [ph, pa], _fmt), { topic: 'live', solo: 1, at: 12100 + idx }));
       }
     }
     if (!s.pen && (!S.pen || ph + pa > S.pen[0] + S.pen[1])) S.pen = [ph, pa];

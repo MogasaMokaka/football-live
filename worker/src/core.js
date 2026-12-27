@@ -114,7 +114,7 @@ export async function runLeague(rawEnv, league, now, calls, since = 0) {
         out.espn = now; out.board = now;
         for (const m of playing) {
           const ev = board.get(m.event_id);
-          if (ev) opsOf.set(m, applyBoard(m, ev, now, since ? now - since : 0, { badges: rawEnv.CLUB_BADGES === 'true' }));
+          if (ev) opsOf.set(m, applyBoard(m, ev, now, since ? now - since : 0, { badges: rawEnv.CLUB_BADGES === 'true', icons: rawEnv.ANIMATED_EMOJI === 'true' }));
         }
       } catch (e) { problem = e; }
       await logFails(env, league, null, fails, now);
@@ -182,10 +182,10 @@ export async function runSummary(rawEnv, eventId, now) {
     let s;
     try { s = await fetchSummary(m.league, eventId, m.status === 'pre', fails, waiting); } catch (e) {
       // No details: the Live copies of goals and red cards go out without them.
-      if (waiting) queued = await commit(env, m, before, releaseLive(m, now, 0, { badges: rawEnv.CLUB_BADGES === 'true' }), now);
+      if (waiting) queued = await commit(env, m, before, releaseLive(m, now, 0, { badges: rawEnv.CLUB_BADGES === 'true', icons: rawEnv.ANIMATED_EMOJI === 'true' }), now);
       throw e;
     }
-    const { ops, result } = applySummary(m, s, now, { badges: rawEnv.CLUB_BADGES === 'true' });
+    const { ops, result } = applySummary(m, s, now, { badges: rawEnv.CLUB_BADGES === 'true', icons: rawEnv.ANIMATED_EMOJI === 'true' });
     scored = ops.some((o) => o.kind === 'goal_off');
     queued = await commit(env, m, before, ops, now);
     if (result) await saveResult(env, m, result, now);

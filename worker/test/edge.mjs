@@ -130,7 +130,7 @@ await test('VAR card upgrade is part of the red card message, not a separate lat
   const r = await replay('esp.1', '401882785', { live: true });
   const red = liveShown(r).filter((x) => x.text.includes('RED CARD'));
   assert.equal(red.length, 1);
-  assert.match(red[0].text, /^🟥 RED CARD! Real Madrid\n33' Aurélien Tchouaméni\nAthletic 0–0 Real Madrid\n🖥 Upgraded to red after a VAR review/);
+  assert.match(red[0].text, /^🟥 RED CARD! Real Madrid\nAthletic 0–0 Real Madrid\n33' Aurélien Tchouaméni\n🖥 Upgraded to red after a VAR review/);
   assert.ok(!liveShown(r).some((x) => /card upgraded/.test(x.text)));
 });
 await test('goal message: team, bold score, scorer, assist line added by edit', async () => {
