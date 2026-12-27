@@ -12,7 +12,11 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }, { "tag": "v2", "new_sqlite_classes": ["Sender"] }],
   "vars": {
     // LIVE since 12 December 2026. Anything other than exactly "false" means dry run: nothing is sent to the group.
-    "DRY_RUN": "false"
+    "DRY_RUN": "false",
+    // Custom animated event icons (Telegram official animated packs + futbol_icon #018 boot). Set to "false" to use normal emojis.
+    "ANIMATED_EMOJI": "true",
+    // Verified club badges mapped by global ESPN team ID (196 clubs). Set to "false" to send without badges.
+    "CLUB_BADGES": "true"
   },
   "d1_databases": [
     {
