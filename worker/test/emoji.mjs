@@ -10,6 +10,7 @@ import {
   isAnimatedEmojiOn,
   isClubBadgesOn,
   MAX_CUSTOM_EMOJI,
+  OWN_EMOJI,
   stripAllCustomEmoji,
 } from '../src/telegram.js';
 import {
@@ -46,10 +47,17 @@ await test('both switches default to off and only turn on for exact "true"', asy
   assert.equal(isClubBadgesOn({ CLUB_BADGES: 'true' }), true);
 });
 
-await test('CUSTOM_EMOJI contains only the 7 verified animated RestrictedEmoji items and NOT red card', async () => {
-  assert.deepEqual(Object.keys(CUSTOM_EMOJI).sort(), ['✅', '❌', '⚽', '🏆', '🏁', '🔥', '🥇'].sort());
-  assert.equal(CUSTOM_EMOJI['🟥'], undefined);
-  assert.ok(!Object.values(CUSTOM_EMOJI).includes('5424750158220893834')); // AC Milan badge must never be red card
+await test('CUSTOM_EMOJI uses only our own 17-icon pack and never mixes with another pack', async () => {
+  assert.equal(Object.keys(OWN_EMOJI.icons).length, 17);
+  const ownIds = new Set(Object.values(OWN_EMOJI.icons).map((x) => x.id));
+  assert.equal(ownIds.size, 17); // every own icon ID unique
+  for (const [emoji, id] of Object.entries(CUSTOM_EMOJI)) {
+    assert.ok(ownIds.has(id), `${emoji} (${id}) must come from our own pack`);
+  }
+  assert.equal(CUSTOM_EMOJI['👟'], OWN_EMOJI.icons.assist.id);
+  assert.equal(CUSTOM_EMOJI['🟥'], OWN_EMOJI.icons.red.id);
+  assert.equal(CUSTOM_EMOJI['🟨'], OWN_EMOJI.icons.yellow.id);
+  assert.ok(!Object.values(CUSTOM_EMOJI).includes('5424750158220893834'));
 });
 
 await test('all 196 club badge IDs are unique and top 5 leagues are 100% (96/96)', async () => {
@@ -107,12 +115,13 @@ await test('engine.js wires CLUB_BADGES cleanly with zero useless edits on repea
   assert.ok(edits[0].text.includes(BADGE_FALLBACK) && edits[0].text.includes('Havertz'));
 });
 
-await test('wraps only the 7 animated emojis, never duplicates side by side, max 5 per message', async () => {
-  const input = '<b>⚽ GOAL! Arsenal</b>\n🟥 RED CARD!\n' + Array(6).fill('⚽ Goal').join('\n');
+await test('wraps only our own match emojis, never duplicates side by side, max 5 per message', async () => {
+  const input = '<b>⚽ GOAL! Arsenal</b>\n👟 Saka\n' + Array(6).fill('⚽ Goal').join('\n');
   const out = animateEmoji(input, MAX_CUSTOM_EMOJI);
   assert.equal((out.match(/<tg-emoji /g) || []).length, 5);
   assert.equal((out.match(/⚽/g) || []).length, 7);
-  assert.ok(out.includes('🟥 RED CARD!'));
+  assert.equal((out.match(/👟/g) || []).length, 1);
+  assert.ok(out.includes(`<tg-emoji emoji-id="${CUSTOM_EMOJI['👟']}">👟</tg-emoji>`));
 });
 
 await test('separate limits: 5 animated emojis and up to 40 club badges', async () => {
@@ -122,7 +131,7 @@ await test('separate limits: 5 animated emojis and up to 40 club badges', async 
   globalThis.fetch = async (u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify({ ok: true, result: { message_id: 1, entities: [{ type: 'custom_emoji' }, { type: 'custom_emoji' }, { type: 'custom_emoji' }] } })); };
   const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_OWNER_CHAT_ID: 'O', TG_TOKEN_GENERAL: 'T' };
   await call(env, 'general', 'sendMessage', { chat_id: 'G', text: `${gText}\n⚽ ⚽ ⚽ ⚽ ⚽`, parse_mode: 'HTML' });
-  assert.equal((seen[0].text.match(/<tg-emoji emoji-id="5373101763442255191">⚽<\/tg-emoji>/g) || []).length, 5);
+  assert.equal((seen[0].text.match(new RegExp(`<tg-emoji emoji-id="${CUSTOM_EMOJI['⚽']}">⚽<\\/tg-emoji>`, 'g')) || []).length, 5);
   assert.equal((seen[0].text.match(new RegExp(`>${BADGE_FALLBACK}</tg-emoji>`, 'g')) || []).length, 2);
 });
 
@@ -198,4 +207,4 @@ await test('checkBadgeStickers detects removed IDs', async () => {
   assert.equal(res.missing.length, 1);
 });
 
-console.log(`${passed}Part 1 emoji & badge tests passed`);
+console.log(`${passed} Part 2 own emoji & badge tests passed`);

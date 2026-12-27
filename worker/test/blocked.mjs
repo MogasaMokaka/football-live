@@ -59,7 +59,7 @@ for (const [name, from, to] of [['25 minutes of the second half', (k) => k.sh + 
         const off = new Set(r.sent.filter((x) => x.kind === 'goal_off').map((x) => x.event_key.replace(':off', ''))), got = all.filter((x) => !off.has(x.event_key));
         assert.equal(got.length, when.size, `${got.length} goals posted`);
         for (const x of got) {
-          const at = when.get(/\n(\S+) [^\n]*$/.exec(x.text.replace(/\n🅰️.*/, ''))[1]), missed = at >= a && at < b - 60;
+          const at = when.get(/\n(\S+) [^\n]*$/.exec(x.text.replace(/\n👟.*/, ''))[1]), missed = at >= a && at < b - 60;
           if (missed) { lost++; assert.match(x.text, /^⏪ <b>⚽ GOAL!/); } else if (!live && at < a - 60) assert.doesNotMatch(x.text, /⏪/);
           // Later edits (assists) keep the sign.
           if (missed) assert.match(r.telegram.shown.get(x.message_id).text, /^⏪ <b>⚽/);

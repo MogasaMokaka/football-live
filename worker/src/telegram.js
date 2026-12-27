@@ -1,21 +1,29 @@
 // The only file that talks to Telegram. Group messages are refused unless DRY_RUN is exactly "false".
 import { BADGE_FALLBACK, enforceBadgeLimit, isClubBadgesOn, MAX_CLUB_BADGES, stripBadges } from './badges.js';
+import OWN_EMOJI from './own_emoji.json' with { type: 'json' };
 
-export { isClubBadgesOn };
+export { isClubBadgesOn, OWN_EMOJI };
 const BOT = { 'eng.1': 'TG_TOKEN_EPL', 'esp.1': 'TG_TOKEN_LALIGA', 'ita.1': 'TG_TOKEN_SERIEA', 'ger.1': 'TG_TOKEN_BUNDESLIGA', 'fra.1': 'TG_TOKEN_LIGUE1', general: 'TG_TOKEN_GENERAL' };
 export const isDry = (env) => env.DRY_RUN !== 'false';
 export const isAnimatedEmojiOn = (env) => env.ANIMATED_EMOJI === 'true';
 
-// Custom emoji IDs visually verified via getStickerSet + sticker image inspection.
-// All 7 are animated stickers from RestrictedEmoji. Red card 🟥 stays normal (5424750158220893834 was AC Milan's badge).
+// Our own original animated match icons pack (football_live_icons_by_jaqcusgeneralbot).
+// Never mixed with another pack's icons in the same message (club badges are the only exception).
 export const CUSTOM_EMOJI = {
-  '⚽': '5373101763442255191', // goal (RestrictedEmoji, animated)
-  '🏁': '5411520005386806155', // full-time (RestrictedEmoji, animated)
-  '🏆': '5409008750893734809', // winner / trophy (RestrictedEmoji, animated)
-  '🥇': '5280735858926822987', // winner / 1st place (RestrictedEmoji, animated)
-  '✅': '5427009714745517609', // tick (RestrictedEmoji, animated)
-  '❌': '5465665476971471368', // cross (RestrictedEmoji, animated)
-  '🔥': '5420315771991497307', // fire / big moment (RestrictedEmoji, animated)
+  '⚽': OWN_EMOJI.icons.goal.id,
+  '👟': OWN_EMOJI.icons.assist.id,
+  '✅': OWN_EMOJI.icons.pen_scored.id,
+  '❌': OWN_EMOJI.icons.pen_missed.id,
+  '🚫': OWN_EMOJI.icons.no_goal.id,
+  '🟨': OWN_EMOJI.icons.yellow.id,
+  '🟥': OWN_EMOJI.icons.red.id,
+  '🚩': OWN_EMOJI.icons.offside.id,
+  '🔄': OWN_EMOJI.icons.sub.id,
+  '🟢': OWN_EMOJI.icons.kickoff.id,
+  '⏸': OWN_EMOJI.icons.halftime.id,
+  '🏁': OWN_EMOJI.icons.fulltime.id,
+  '⏱': OWN_EMOJI.icons.extra_time.id,
+  '🏆': OWN_EMOJI.icons.winner.id,
 };
 export const MAX_CUSTOM_EMOJI = 5;
 const EMOJI_RE = new RegExp(`(${Object.keys(CUSTOM_EMOJI).join('|')})\uFE0F?`, 'g');

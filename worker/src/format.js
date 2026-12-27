@@ -43,7 +43,7 @@ export function scorer(g) {
 export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n📍 ${esc(m.venue)}` : ''}${compLine(m)}`;
 export function goal(m, g, opts = {}) {
   const [h, a] = g.s.map((x, i) => (g.t === ['home', 'away'][i] ? `<b>${x}</b>` : x));
-  const text = `<b>⚽ GOAL! ${teamLabel(m, g.t)}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n🅰️ ${esc(g.as)}` : ''}${compLine(m)}`;
+  const text = `<b>⚽ GOAL! ${teamLabel(m, g.t)}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n👟 ${esc(g.as)}` : ''}${compLine(m)}`;
   return g.off ? `<s>${text}</s>\n❌ ${g.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
 }
 export const goalOff = (m, g) => `🚫 ${g.why === 'var' ? 'NO GOAL!' : 'Score corrected:'} ${title(m, g.o[0], g.o[1])}\n${g.d} ${g.name ? `${esc(g.name)}'s goal` : 'The goal'} ${g.why === 'var' ? 'is ruled out after a VAR review' : 'has been removed'}${compLine(m)}`;

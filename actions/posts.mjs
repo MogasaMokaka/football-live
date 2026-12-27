@@ -142,7 +142,7 @@ export function roundUp(leagues, extras = []) {
   return `<h3>🗓 Weekend round-up</h3>${leagues.map((x) => {
     const [a, b] = x.table, gap = a.pts - b.pts;
     return `<h4>${LEAGUE_NAMES[x.league]}</h4>${ul([`🥇 ${esc(a.name)}, ${n(a.pts, 'point')} (${gap ? `${gap} ahead of` : 'level with'} ${esc(b.name)})`,
-      x.scorers && `⚽ Most goals: ${names(x.scorers)}, ${x.scorers.value}`, x.assists && `🅰️ Most assists: ${names(x.assists)}, ${x.assists.value}`])}`;
+      x.scorers && `⚽ Most goals: ${names(x.scorers)}, ${x.scorers.value}`, x.assists && `👟 Most assists: ${names(x.assists)}, ${x.assists.value}`])}`;
   }).join('')}${extraBlock}` + (next.length ? `<h4>🔥 Next big games</h4>${next.map((x) => bigLine(x) + ul([`🕒 ${kickoffDay(x.g.kickoff)}, ${hhmm(x.g.kickoff)}`])).join('')}${ZONE}` : '');
 }
 

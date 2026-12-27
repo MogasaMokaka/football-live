@@ -9,7 +9,7 @@ export function lines(text) {
   if (!rich) return text.split('\n').map(plain).filter(Boolean);
   return text.replace(/<table[\s\S]*?<\/table>/g, '\n').split(/<\/?(?:h[1-6]|p|ul|ol|li|details|summary|blockquote)\b[^>]*>|\n/).map(plain).filter(Boolean);
 }
-const FACT = /🕒|📍|🅰️|🔁|🥇|🏆|🇪🇺|⏱|🟥|🟢 KICK-OFF|🗓|🏁/gu; // signs that each start a fact of their own
+const FACT = /🕒|📍|👟|🅰️|🔁|🥇|🏆|🇪🇺|⏱|🟥|🟢 KICK-OFF|🗓|🏁/gu; // signs that each start a fact of their own
 const EXTRA = /\(([^()]*)\)/g;
 export function styleProblems(text) {
   const bad = [];
@@ -23,7 +23,7 @@ export function styleProblems(text) {
     if ((outside.match(/(?<![\d–])\d{1,2}–\d{1,2}(?![\d–])/g) || []).length > 1) say('two scores on one line');
     if (/; /.test(outside)) say('facts joined with ";"');
     if (line.startsWith('• Slowest:')) continue; // the owner's report: the match only explains the number
-    for (const [, x] of line.matchAll(EXTRA)) if (/🕒|📍|⚽|🅰️|🟥|\bpoints\b(?!.*\b(ahead|behind)\b)|\bvs?\b/.test(x)) say('a main fact in brackets');
+    for (const [, x] of line.matchAll(EXTRA)) if (/🕒|📍|⚽|👟|🅰️|🟥|\bpoints\b(?!.*\b(ahead|behind)\b)|\bvs?\b/.test(x)) say('a main fact in brackets');
   }
   return bad;
 }
