@@ -1,6 +1,7 @@
 // Texts of the daily posts, as Telegram rich HTML. Only reads what it is given: no network, no database.
 // One main fact per <li> or <p>, never <br>; brackets only for short extras (see the top of format.js).
 import { ALL_COMPS, compLabel, compName, generalName, isCup, LEAGUES } from '../worker/src/competitions.js';
+import { withBadgePair } from '../worker/src/badges.js';
 import { LEAGUE_NAMES, esc, hhmm, kickoffDay, scorer } from '../worker/src/format.js';
 import { isBig, rankOf, tableHtml } from '../worker/src/table.js';
 
@@ -30,7 +31,7 @@ const compTitle = (g) => compLabel(g.league) || LEAGUE_NAMES[g.league] || compNa
 const byComp = (games, own) => [...new Set([...games.filter((g) => g.league === own), ...games].map((g) => g.league))].map((slug) => ({ slug, games: games.filter((g) => g.league === slug) }));
 const topicTitle = (slug) => LEAGUE_NAMES[slug] || { 'uefa.champions': 'Champions League', 'uefa.europa': 'Europa & Conference', international: 'Internationals' }[slug] || compName(slug);
 
-export function fixtures(league, day, games, last) {
+export function fixtures(league, day, games, last, opts = {}) {
   const list = games.filter((g) => !off(g));
   const meeting = (g) => {
     const e = last[g.id];
@@ -40,7 +41,7 @@ export function fixtures(league, day, games, last) {
   };
   // The competition stands above its first match, as soon as the topic shows more than its own league.
   const mixed = list.some((g) => g.league !== league && compLabel(g.league));
-  const head = (g, i) => `${mixed && g.league !== list[i - 1]?.league ? `<h4>${compTitle(g)}</h4>` : ''}<p><b>${esc(g.homeShort)} vs ${esc(g.awayShort)}</b></p>`;
+  const head = (g, i) => `${mixed && g.league !== list[i - 1]?.league ? `<h4>${compTitle(g)}</h4>` : ''}<p>${withBadgePair(g.league, g.homeId, g.awayId, `<b>${esc(g.homeShort)} vs ${esc(g.awayShort)}</b>`, opts.badges)}</p>`;
   const facts = (g) => [`🕒 ${hhmm(g.kickoff)}`, g.venue && `📍 ${esc(g.venue)}`];
   const formOf = (name, f) => { const x = form(f); return `${esc(name)}${x === NO_FORM ? ':' : ''} ${x}`; };
   const more = (g) => [formOf(g.homeShort, g.homeForm), formOf(g.awayShort, g.awayForm), meeting(g)];
@@ -60,10 +61,10 @@ export function overview(day, games, tables) {
 
 const goals = (g) => g.details.filter((d) => d.goal);
 const scoreExtra = (g) => (g.pen ? ` (${g.pen[0]}–${g.pen[1]} pens)` : /FINAL_AET/i.test(g.name || '') ? ' (AET)' : '');
-export function nightResults(league, day, games, table, nextRounds = {}) {
+export function nightResults(league, day, games, table, nextRounds = {}, opts = {}) {
   const cupSlugs = [...new Set(games.filter((g) => g.league !== league && isCup(g.league)).map((g) => g.league))];
   const nonCup = games.filter((g) => !cupSlugs.includes(g.league));
-  const results = (list) => ul(list.map((g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : score(g) + scoreExtra(g))));
+  const results = (list) => ul(list.map((g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : withBadgePair(g.league, g.homeId, g.awayId, score(g), opts.badges) + scoreExtra(g))));
   const scorerList = (list) => {
     const items = list.filter((g) => played(g) && goals(g).length).map((g) => `<p><b>${esc(g.homeShort)} ${g.homeScore}–${g.awayScore} ${esc(g.awayShort)}</b>${scoreExtra(g)}</p>${ul(goals(g).map((d) => `⚽ ${esc(d.d)} <b>${esc(d.t === 'home' ? g.homeShort : g.awayShort)}</b>: ${esc(scorer({ ...d, name: d.name }))}`))}`);
     return items.length ? `<details><summary>Scorers</summary>${items.join('')}</details>` : '';
@@ -116,9 +117,9 @@ export function checkCupNightPost(league, games, html) {
   return { ok: issues.length === 0, cups, issues };
 }
 
-export function dayResults(day, games) {
+export function dayResults(day, games, opts = {}) {
   const done = games.filter(played), total = done.reduce((a, g) => a + g.homeScore + g.awayScore, 0);
-  const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${score(g)}${finished(g) ? scoreExtra(g) : ` (still playing, ${esc(g.display)})`}`);
+  const line = (g) => (off(g) ? `${esc(g.homeShort)} v ${esc(g.awayShort)}: not played` : `${withBadgePair(g.league, g.homeId, g.awayId, score(g), opts.badges)}${finished(g) ? scoreExtra(g) : ` (still playing, ${esc(g.display)})`}`);
   const groups = ALL_COMPS.map((l) => games.filter((g) => g.league === l)).filter((x) => x.length)
     .map((x) => `<h4>${generalName(x[0].league)}</h4>${ul(x.map(line))}`);
   const margin = (g) => Math.abs(g.homeScore - g.awayScore), best = Math.max(0, ...done.map(margin));

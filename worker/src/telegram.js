@@ -1,21 +1,26 @@
 // The only file that talks to Telegram. Group messages are refused unless DRY_RUN is exactly "false".
+import { BADGE_FALLBACK, enforceBadgeLimit, isClubBadgesOn, MAX_CLUB_BADGES, stripBadges } from './badges.js';
+
+export { isClubBadgesOn };
 const BOT = { 'eng.1': 'TG_TOKEN_EPL', 'esp.1': 'TG_TOKEN_LALIGA', 'ita.1': 'TG_TOKEN_SERIEA', 'ger.1': 'TG_TOKEN_BUNDESLIGA', 'fra.1': 'TG_TOKEN_LIGUE1', general: 'TG_TOKEN_GENERAL' };
 export const isDry = (env) => env.DRY_RUN !== 'false';
 export const isAnimatedEmojiOn = (env) => env.ANIMATED_EMOJI === 'true';
 
-// Custom emoji IDs verified via getStickerSet. RestrictedEmoji is animated; SportsEmoji 🟥 is static custom emoji.
+// Custom emoji IDs visually verified via getStickerSet + sticker image inspection.
+// All 7 are animated stickers from RestrictedEmoji. Red card 🟥 stays normal (5424750158220893834 was AC Milan's badge).
 export const CUSTOM_EMOJI = {
   '⚽': '5373101763442255191', // goal (RestrictedEmoji, animated)
-  '🟥': '5424750158220893834', // red card (SportsEmoji, custom emoji)
   '🏁': '5411520005386806155', // full-time (RestrictedEmoji, animated)
   '🏆': '5409008750893734809', // winner / trophy (RestrictedEmoji, animated)
   '🥇': '5280735858926822987', // winner / 1st place (RestrictedEmoji, animated)
   '✅': '5427009714745517609', // tick (RestrictedEmoji, animated)
   '❌': '5465665476971471368', // cross (RestrictedEmoji, animated)
+  '🔥': '5420315771991497307', // fire / big moment (RestrictedEmoji, animated)
 };
 export const MAX_CUSTOM_EMOJI = 5;
 const EMOJI_RE = new RegExp(`(${Object.keys(CUSTOM_EMOJI).join('|')})\uFE0F?`, 'g');
 const SKIP_HTML_RE = /(<table\b[^>]*>[\s\S]*?<\/table>|<tg-emoji\b[^>]*>[\s\S]*?<\/tg-emoji>|<[^>]+>)/gi;
+const TG_EMOJI_TAG_RE = /<tg-emoji\b[^>]*>([\s\S]*?)<\/tg-emoji>/gi;
 const EMOJI_REFUSED_RE = /custom.?emoji|emoji|document_invalid|sticker|can't parse entities|entity|rich_message/i;
 
 // Wraps at most `max` important emojis in <tg-emoji> tags outside tables, existing tg-emoji tags, and HTML attributes.
@@ -36,21 +41,41 @@ export function animateEmoji(html, max = MAX_CUSTOM_EMOJI, limit = 4096) {
   }).join('');
 }
 
-// Applies animated emoji only to message HTML (never button labels, polls, or tables).
-function withAnimatedEmoji(method, body) {
-  if (method === 'sendRichMessage' && typeof body.rich_message?.html === 'string') {
-    const html = animateEmoji(body.rich_message.html, MAX_CUSTOM_EMOJI, 30000);
-    return html === body.rich_message.html ? { changed: false, body } : { changed: true, body: { ...body, rich_message: { ...body.rich_message, html } } };
-  }
-  if (method === 'editMessageText' && typeof body.rich_message?.html === 'string') {
-    const html = animateEmoji(body.rich_message.html, MAX_CUSTOM_EMOJI, 30000);
-    return html === body.rich_message.html ? { changed: false, body } : { changed: true, body: { ...body, rich_message: { ...body.rich_message, html } } };
+// Reverts all <tg-emoji> tags to plain output: strips club badges completely (no stray ▫️) and keeps normal emojis.
+export function stripAllCustomEmoji(html) {
+  if (typeof html !== 'string' || !html.includes('<tg-emoji')) return html;
+  return stripBadges(html).replace(TG_EMOJI_TAG_RE, (_, inner) => (inner === BADGE_FALLBACK ? '' : inner));
+}
+
+function transformHtml(html, env, limit) {
+  let out = html;
+  if (!isClubBadgesOn(env)) out = stripBadges(out);
+  else out = enforceBadgeLimit(out, MAX_CLUB_BADGES, limit);
+  if (isAnimatedEmojiOn(env)) out = animateEmoji(out, MAX_CUSTOM_EMOJI, limit);
+  return out;
+}
+
+// Applies club badge + animated emoji switches only to message HTML (never button labels, polls, or tables).
+function withCustomEmoji(method, body, env) {
+  if ((method === 'sendRichMessage' || method === 'editMessageText') && typeof body.rich_message?.html === 'string') {
+    const html = transformHtml(body.rich_message.html, env, 30000);
+    const plain = stripAllCustomEmoji(body.rich_message.html);
+    return {
+      changed: html !== plain,
+      sendBody: html === body.rich_message.html ? body : { ...body, rich_message: { ...body.rich_message, html } },
+      fallbackBody: plain === body.rich_message.html ? body : { ...body, rich_message: { ...body.rich_message, html: plain } },
+    };
   }
   if ((method === 'sendMessage' || method === 'editMessageText') && body.parse_mode === 'HTML' && typeof body.text === 'string') {
-    const text = animateEmoji(body.text, MAX_CUSTOM_EMOJI, 4096);
-    return text === body.text ? { changed: false, body } : { changed: true, body: { ...body, text } };
+    const text = transformHtml(body.text, env, 4096);
+    const plain = stripAllCustomEmoji(body.text);
+    return {
+      changed: text !== plain,
+      sendBody: text === body.text ? body : { ...body, text },
+      fallbackBody: plain === body.text ? body : { ...body, text: plain },
+    };
   }
-  return { changed: false, body };
+  return { changed: false, sendBody: body, fallbackBody: body };
 }
 
 // Error texts from fetch can hold the request URL, and that holds the token.
@@ -96,11 +121,11 @@ async function sendOnce(env, who, method, body) {
 export async function call(env, who, method, body) {
   const toOwner = String(body.chat_id) === String(env.TG_OWNER_CHAT_ID);
   if (isDry(env) && !toOwner) throw new Error('Telegram call blocked: dry run');
-  const anim = isAnimatedEmojiOn(env) ? withAnimatedEmoji(method, body) : { changed: false, body };
-  const r = await sendOnce(env, who, method, anim.body);
-  // If Telegram explicitly refused custom emoji (4xx, certainly not posted), retry once with normal emojis.
-  if (anim.changed && !r.ok && !r.retry && !r.unknown && EMOJI_REFUSED_RE.test(r.error || '')) {
-    return sendOnce(env, who, method, body);
+  const { changed, sendBody, fallbackBody } = withCustomEmoji(method, body, env);
+  const r = await sendOnce(env, who, method, sendBody);
+  // If Telegram explicitly refused custom emoji (4xx, certainly not posted), retry once with no badges and normal emojis.
+  if (changed && !r.ok && !r.retry && !r.unknown && EMOJI_REFUSED_RE.test(r.error || '')) {
+    return sendOnce(env, who, method, fallbackBody);
   }
   return r;
 }
