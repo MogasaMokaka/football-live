@@ -40,7 +40,7 @@ export function scorer(g) {
   const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `assist: ${g.as}`].filter(Boolean);
   return g.name + (extra.length ? ` (${extra.join(', ')})` : '');
 }
-export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n📍 ${esc(m.venue)}` : ''}${compLine(m)}`;
+export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n🏟️ ${esc(m.venue)}` : ''}${compLine(m)}`;
 export function goal(m, g, opts = {}) {
   const [h, a] = g.s.map((x, i) => (g.t === ['home', 'away'][i] ? `<b>${x}</b>` : x));
   const text = `<b>⚽ GOAL! ${teamLabel(m, g.t)}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n👟 ${esc(g.as)}` : ''}${compLine(m)}`;
@@ -171,5 +171,5 @@ export function board(games, clocks, now, opts = {}) {
     return `${label(g, g.home_score, g.away_score)}${state}`;
   };
   return { over, text: [`<b>${over ? '🏁 Final scores' : '🔴 Live scores'}</b>\n${kickoffDay(now)}`,
-    ...ALL_COMPS.filter((l) => games.some((g) => g.league === l)).map((l) => `\n<b>${generalName(l)}</b>\n${games.filter((g) => g.league === l).map(line).join('\n')}`)].join('\n') };
+    ...ALL_COMPS.filter((l) => games.some((g) => g.league === l)).map((l) => `\n<b>${generalName(l)}</b>\n\n${games.filter((g) => g.league === l).map(line).join('\n')}`)].join('\n') };
 }

@@ -146,7 +146,7 @@ await test('🔴 Live: grouped by competition, estimated minute, filters, refres
   assert.match(h, /<li>⚽ 30' <b>PSG<\/b>: Dembélé &lt;x&gt; \(penalty\)<\/li>/);
   assert.ok(!h.includes('Ruled Out'), 'ruled-out goals are hidden');
   assert.match(h, /<li>🟥 50' <b>PSG<\/b>: Marquinhos<\/li>/);
-  assert.match(h, /<li>🏆 Champions League<\/li><li>📍 Santiago Bernabéu<\/li>/);
+  assert.match(h, /<li>🏆 Champions League<\/li><li>🏟️ Santiago Bernabéu<\/li>/);
   assert.deepEqual(t.datas(), ['lv:m:901:uefa.champions', 'lv:uefa.champions', 'm:menu']);
   assert.ok(t.buttons()[0].text.includes('Refresh'));
   // Unknown match

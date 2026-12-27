@@ -30,7 +30,7 @@ const baseEv = (o = {}) => ({
 await test('cup labels appear on all message types, and NOT on top-5 leagues', async () => {
   const m = baseMatch({ league: 'eng.fa' });
   const ko = F.kickoff(m);
-  assert.match(ko, /^🟢 KICK-OFF: Arsenal vs Leeds\n(📍 .*\n)?🏆 FA Cup$/);
+  assert.match(ko, /^🟢 KICK-OFF: Arsenal vs Leeds\n(🏟️ .*\n)?🏆 FA Cup$/);
   const g = F.goal(m, { n: 1, t: 'home', name: 'Saka', d: "12'", s: [1, 0] });
   assert.match(g, /\nArsenal <b>1<\/b>–0 Leeds\n12' Saka\n🏆 FA Cup$/);
   const r = F.red(m, { k: '1', t: 'away', name: 'Ampadu', d: "40'", s: [1, 0] });

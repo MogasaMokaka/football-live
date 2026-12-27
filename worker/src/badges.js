@@ -56,28 +56,40 @@ export const isBadgeEmojiId = (id) => ALL_BADGE_IDS.has(String(id));
 export const allBadgeIds = () => [...ALL_BADGE_IDS];
 
 // Trims club badge tags beyond `max` or when total length would exceed `limit`.
+// Always keeps badges in PAIRS (never removes only one badge of a match).
 export function enforceBadgeLimit(html, max = MAX_CLUB_BADGES, limit = 4096) {
   if (typeof html !== 'string' || !html.includes(BADGE_FALLBACK)) return html;
+  const maxEven = Math.max(0, max - (max % 2));
   const re = new RegExp(`<tg-emoji emoji-id="(\\d+)">${BADGE_FALLBACK}<\\/tg-emoji>`, 'g');
-  if ((html.match(re) || []).length <= max && html.length <= limit) return html;
-  const out = [];
-  let count = 0, last = 0, len = 0;
-  for (const m of html.matchAll(re)) {
-    const chunk = html.slice(last, m.index);
-    const keep = count < max && (len + chunk.length + m[0].length <= limit);
-    if (keep) {
-      out.push(chunk, m[0]);
-      count++;
-      len += chunk.length + m[0].length;
-    } else {
-      const trimmed = chunk.endsWith(' ') && html[m.index + m[0].length] !== ' ' ? chunk.slice(0, -1) : chunk;
-      out.push(trimmed);
-      len += trimmed.length;
+  const matches = [...html.matchAll(re)];
+  if (matches.length <= maxEven && html.length <= limit) return html;
+  // Determine how many whole pairs (2 badges each) fit within both maxEven and limit.
+  const pairCount = Math.floor(matches.length / 2);
+  let keepPairs = Math.min(pairCount, maxEven / 2);
+  const buildWithPairs = (pairs) => {
+    const keepCount = pairs * 2;
+    const out = [];
+    let last = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const chunk = html.slice(last, m.index);
+      if (i < keepCount) {
+        out.push(chunk, m[0]);
+      } else {
+        const trimmed = chunk.endsWith(' ') && html[m.index + m[0].length] !== ' ' ? chunk.slice(0, -1) : chunk;
+        out.push(trimmed);
+      }
+      last = m.index + m[0].length;
     }
-    last = m.index + m[0].length;
+    out.push(html.slice(last));
+    return out.join('').replace(/ {2,}/g, ' ');
+  };
+  let result = buildWithPairs(keepPairs);
+  while (keepPairs > 0 && result.length > limit) {
+    keepPairs--;
+    result = buildWithPairs(keepPairs);
   }
-  out.push(html.slice(last));
-  return out.join('').replace(/ {2,}/g, ' ');
+  return result;
 }
 
 // Normal country flag emojis for international matches (work without Telegram Premium).

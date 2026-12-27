@@ -152,12 +152,18 @@ await test('scores board uses short codes with badges; other messages keep full 
   assert.ok(dayResults('20261227', [g], { badges: true }).includes(`>${BADGE_FALLBACK}</tg-emoji> Arsenal <b>1–0</b> Chelsea <tg-emoji`));
 });
 
-await test('enforceBadgeLimit and CLUB_BADGES=false leave zero stray symbols', async () => {
+await test('enforceBadgeLimit removes BOTH badges of a match (never odd) and leaves zero stray symbols', async () => {
   const one = `<tg-emoji emoji-id="5215720520900718313">${BADGE_FALLBACK}</tg-emoji> ARS 1–0 CHE <tg-emoji emoji-id="5215569166253205256">${BADGE_FALLBACK}</tg-emoji>`;
   assert.equal((enforceBadgeLimit(Array(25).fill(one).join('\n'), MAX_CLUB_BADGES, 30000).match(/<tg-emoji /g) || []).length, 40);
-  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {} };
+  // Odd max (39) must round down to 38 (19 complete pairs), never 39!
+  assert.equal((enforceBadgeLimit(Array(25).fill(one).join('\n'), 39, 30000).match(/<tg-emoji /g) || []).length, 38);
+  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {}, venue: 'Emirates Stadium' };
   const stripped = stripBadges(goal(m, { t: 'home', s: [1, 0], d: "10'", name: 'Saka' }, { badges: true }));
   assert.ok(!stripped.includes(BADGE_FALLBACK) && stripped.includes('\nArsenal <b>1</b>–0 Chelsea\n'));
+  // Empty line under each league name in board(), and stadium emoji in kickoff()
+  const bText = board([{ ...m, status: 'live', clock: "10'", kickoff_utc: 1800000000 }], {}, 1800000000, { badges: true }).text;
+  assert.ok(bText.includes('<b>Premier League</b>\n\n'));
+  assert.ok(kickoff(m, { badges: true }).includes('\n🏟️ Emirates Stadium'));
 });
 
 await test('call() falls back once on 4xx refusal and auto-cleans + alerts on silent Premium drop', async () => {

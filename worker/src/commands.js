@@ -237,7 +237,7 @@ async function matchScreen(env, id, filter, now) {
   const events = [...(S.goals || []).filter((g) => !g.off).map((g) => item('⚽', g, tag(g))), ...(S.reds || []).filter((r) => !r.off).map((r) => item('🟥', r, r.sy ? ' (second yellow)' : ''))].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
   const li = (list) => (list.length ? `<ul>${list.map((x) => `<li>${x}</li>`).join('')}</ul>` : '');
   const html = `<h3>${esc(teamName(m, 'home'))} ${m.home_score}–${m.away_score} ${esc(teamName(m, 'away'))}</h3>`
-    + `<p>${when}</p>${li(events)}${li([`🏆 ${esc(compName(m.league))}`, ...(m.venue ? [`📍 ${esc(m.venue)}`] : [])])}${updated(now)}`;
+    + `<p>${when}</p>${li(events)}${li([`🏆 ${esc(compName(m.league))}`, ...(m.venue ? [`🏟️ ${esc(m.venue)}`] : [])])}${updated(now)}`;
   return screen(html, [[btn('🔄 Refresh', `lv:m:${m.event_id}:${filter || 'all'}`)]], back);
 }
 
