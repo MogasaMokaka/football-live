@@ -5,7 +5,7 @@
 // facts with " | ", " · " or " — ", and never separate them with <br> in a rich message. test/style.mjs checks every type.
 import { knownCode, newCode } from './codes.js';
 import { ALL_COMPS, compLabel, compName, compOf, generalName } from './competitions.js';
-import { badgePair, withBadgePair } from './badges.js';
+import { badgePair, withBadgePair, withFlag } from './badges.js';
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -22,9 +22,10 @@ export function markLate(text, kind) {
   return text.replace(/^(<h3>)?(?:⏪ )?/, `$1${LATE}`);
 }
 export const teamName = (m, t) => m[`${t}_short`] || m[t];
+const teamLabel = (m, t) => esc(withFlag(m.league, teamName(m, t)));
 // The same match with short codes as names, for messages that get too long.
 const coded = (m) => ({ ...m, home_short: tableCode(m, 'home'), away_short: tableCode(m, 'away') });
-const title = (m, h = m.home_score, a = m.away_score) => `${esc(teamName(m, 'home'))} ${h}–${a} ${esc(teamName(m, 'away'))}`;
+const title = (m, h = m.home_score, a = m.away_score) => `${teamLabel(m, 'home')} ${h}–${a} ${teamLabel(m, 'away')}`;
 // Position in the match, for sorting. ESPN's own clock stops at 45 and 90 in stoppage time, so the shown minute counts:
 // 45'+2' = 4502, 46' = 4600. Something from the half-time break (second period, still at 45') comes after all first-half stoppage time.
 export const HALF = 4598;
@@ -39,14 +40,14 @@ export function scorer(g) {
   const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `assist: ${g.as}`].filter(Boolean);
   return g.name + (extra.length ? ` (${extra.join(', ')})` : '');
 }
-export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${esc(teamName(m, 'home'))} vs ${esc(teamName(m, 'away'))}`, opts.badges)}${aggText(m)}${replayText(m)}${m.venue ? `\n📍 ${esc(m.venue)}` : ''}${compLine(m)}`;
+export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n📍 ${esc(m.venue)}` : ''}${compLine(m)}`;
 export function goal(m, g, opts = {}) {
   const [h, a] = g.s.map((x, i) => (g.t === ['home', 'away'][i] ? `<b>${x}</b>` : x));
-  const text = `<b>⚽ GOAL! ${esc(teamName(m, g.t))}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n🅰️ ${esc(g.as)}` : ''}${compLine(m)}`;
+  const text = `<b>⚽ GOAL! ${teamLabel(m, g.t)}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n🅰️ ${esc(g.as)}` : ''}${compLine(m)}`;
   return g.off ? `<s>${text}</s>\n❌ ${g.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
 }
 export const goalOff = (m, g) => `🚫 ${g.why === 'var' ? 'NO GOAL!' : 'Score corrected:'} ${title(m, g.o[0], g.o[1])}\n${g.d} ${g.name ? `${esc(g.name)}'s goal` : 'The goal'} ${g.why === 'var' ? 'is ruled out after a VAR review' : 'has been removed'}${compLine(m)}`;
-export const red = (m, r, opts = {}) => `${r.off ? '↩️ Red card cancelled:' : '🟥 RED CARD!'} ${esc(teamName(m, r.t))}\n${r.d} ${esc(r.name || 'Player to be confirmed')}${r.sy && !r.off ? ' (second yellow)' : ''}\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, r.s[0], r.s[1]), opts.badges)}${r.var && !r.off ? '\n🖥 Upgraded to red after a VAR review' : ''}${compLine(m)}`;
+export const red = (m, r, opts = {}) => `${r.off ? '↩️ Red card cancelled:' : '🟥 RED CARD!'} ${teamLabel(m, r.t)}\n${r.d} ${esc(r.name || 'Player to be confirmed')}${r.sy && !r.off ? ' (second yellow)' : ''}\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, r.s[0], r.s[1]), opts.badges, opts.disabledBadges)}${r.var && !r.off ? '\n🖥 Upgraded to red after a VAR review' : ''}${compLine(m)}`;
 export const redOff = (m, r) => `↩️ ${r.d} ${esc(r.name || 'The player')}'s red card has been cancelled\n${title(m)}${compLine(m)}`;
 export const etStart = (m) => `⏱ EXTRA TIME: ${title(m)}${aggText(m)}${compLine(m)}`;
 export const etHalfTime = (m) => `⏸ Extra time HT: ${title(m)}${aggText(m)}${compLine(m)}`;
@@ -74,7 +75,7 @@ const redLine = (m, r) => [order(r), `<li>🟥 ${esc(r.d)} <b>${esc(teamName(m, 
 const list = (lines, facts = []) => { const all = [...facts.map((f) => `<li>${f}</li>`), ...lines.sort((a, b) => a[0] - b[0]).map((x) => x[1])]; return all.length ? `<ul>${all.join('')}</ul>` : ''; };
 export function halfTime(m, S, opts = {}) {
   const goals = S.goals.filter((g) => !g.off && order(g) <= HALF).map((g) => goalLine(m, g));
-  return `<h3>⏸ Half-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m, ...S.ht), opts.badges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(goals)}${S.hst ? table(m, S.hst) : ''}`;
+  return `<h3>⏸ Half-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m, ...S.ht), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(goals)}${S.hst ? table(m, S.hst) : ''}`;
 }
 export function fullTime(m, S, opts = {}) {
   const items = [...S.goals.filter((g) => !g.off).map((g) => goalLine(m, g)), ...S.reds.filter((r) => !r.off).map((r) => redLine(m, r))];
@@ -83,7 +84,7 @@ export function fullTime(m, S, opts = {}) {
   if (hasPen) facts.push(`🎯 <b>${esc(teamName(m, S.pen[0] > S.pen[1] ? 'home' : 'away'))}</b> won ${Math.max(...S.pen)}–${Math.min(...S.pen)} on penalties`);
   if ((S.et || S.aet) && S.ft90) facts.push(`After 90 minutes: ${S.ft90[0]}–${S.ft90[1]}`);
   if (S.ht) facts.push(`Half-time: ${S.ht[0]}–${S.ht[1]}`);
-  let s = `<h3>🏁 Full-time${aet}: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(items, facts)}`;
+  let s = `<h3>🏁 Full-time${aet}: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(items, facts)}`;
   if (S.st) {
     s += table(m, S.st.slice(0, 4));
     if (S.st.length > 4) s += `<details><summary>More stats</summary>${table(m, S.st.slice(4))}</details>`;
@@ -156,10 +157,10 @@ export const kickoffDay = (sec) => DAY.format(new Date(sec * 1000)).replace(',',
 export const hhmm = (sec) => DAR.format(new Date(sec * 1000));
 export function board(games, clocks, now, opts = {}) {
   const over = games.every((g) => ['ft', 'done', 'off'].includes(g.status));
-  const useCodes = (g) => opts.badges && !!badgePair(g.league, g.home_id, g.away_id);
+  const useCodes = (g) => opts.badges && !!badgePair(g.league, g.home_id, g.away_id, opts.disabledBadges);
   const label = (g, h, a) => {
     const inner = useCodes(g) ? `${esc(tableCode(g, 'home'))} ${h}–${a} ${esc(tableCode(g, 'away'))}` : title(g, h, a);
-    return withBadgePair(g.league, g.home_id, g.away_id, inner, opts.badges);
+    return withBadgePair(g.league, g.home_id, g.away_id, inner, opts.badges, opts.disabledBadges);
   };
   const line = (g) => {
     if (g.status === 'pre') return `${hhmm(g.kickoff_utc)} ${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}`;

@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 10
     env:
       DRY_RUN: ${{ vars.DRY_RUN || 'true' }}
+      ANIMATED_EMOJI: ${{ vars.ANIMATED_EMOJI || 'false' }}
+      CLUB_BADGES: ${{ vars.CLUB_BADGES || 'false' }}
       START_DAY: ${{ vars.START_DAY }}
       TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
       TG_OWNER_CHAT_ID: ${{ secrets.TG_OWNER_CHAT_ID }}

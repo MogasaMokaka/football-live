@@ -115,17 +115,52 @@ async function sendOnce(env, who, method, body) {
   } finally { clearTimeout(timer); } // an open timer would keep the Sender running for nothing
 }
 
+const READ_ONLY_METHODS = new Set(['getCustomEmojiStickers', 'getStickerSet', 'getMe']);
+
+// Checks if Telegram silently dropped custom emoji (e.g. Premium ended), leaving neutral fallback ▫️ in the reply.
+function badgesWereDropped(method, sendBody, result) {
+  if (!result) return false;
+  if ((method === 'sendMessage' || method === 'editMessageText') && typeof sendBody.text === 'string' && sendBody.text.includes(BADGE_FALLBACK)) {
+    const kept = (result.entities || []).filter((e) => e.type === 'custom_emoji').length;
+    const expected = (sendBody.text.match(new RegExp(`<tg-emoji emoji-id="\\d+">${BADGE_FALLBACK}<\\/tg-emoji>`, 'g')) || []).length;
+    return expected > 0 && kept < expected;
+  }
+  if ((method === 'sendRichMessage' || method === 'editMessageText') && typeof sendBody.rich_message?.html === 'string' && sendBody.rich_message.html.includes(BADGE_FALLBACK)) {
+    return !JSON.stringify(result.rich_message || {}).includes('custom_emoji');
+  }
+  return false;
+}
+
 // The answer is one of four kinds:
 //   ok: done.   retry: certainly not done, try again (offline: Telegram was not reached at all).
 //   unknown: it may or may not have been done (5xx, timeout, unreadable or no answer).   Otherwise: refused for good.
-export async function call(env, who, method, body) {
+export async function call(env, who, method, body = {}) {
   const toOwner = String(body.chat_id) === String(env.TG_OWNER_CHAT_ID);
-  if (isDry(env) && !toOwner) throw new Error('Telegram call blocked: dry run');
+  if (isDry(env) && !toOwner && !READ_ONLY_METHODS.has(method)) throw new Error('Telegram call blocked: dry run');
   const { changed, sendBody, fallbackBody } = withCustomEmoji(method, body, env);
   const r = await sendOnce(env, who, method, sendBody);
   // If Telegram explicitly refused custom emoji (4xx, certainly not posted), retry once with no badges and normal emojis.
   if (changed && !r.ok && !r.retry && !r.unknown && EMOJI_REFUSED_RE.test(r.error || '')) {
     return sendOnce(env, who, method, fallbackBody);
+  }
+  // If Telegram silently dropped custom emoji (e.g. Premium ended), edit that message once to remove ▫️,
+  // auto-disable custom emojis in D1 (if available), and send one private alert to the owner.
+  if (r.ok && changed && r.id && badgesWereDropped(method, sendBody, r.result)) {
+    const clean = { ...fallbackBody, message_id: r.id };
+    delete clean.reply_parameters;
+    delete clean.message_thread_id;
+    await sendOnce(env, who, 'editMessageText', clean).catch(() => {});
+    if (env.DB) {
+      const now = Math.floor(Date.now() / 1000);
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('emoji_auto_off', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(String(now)).run().catch(() => {});
+    }
+    if (env.TG_OWNER_CHAT_ID && env.TG_TOKEN_GENERAL) {
+      await sendOnce(env, 'general', 'sendMessage', {
+        chat_id: env.TG_OWNER_CHAT_ID,
+        text: '⚠️ Telegram dropped custom emojis (Premium may have ended). Badges and animated emojis were turned off automatically; they will be retried tomorrow.',
+        link_preview_options: { is_disabled: true },
+      }).catch(() => {});
+    }
   }
   return r;
 }
