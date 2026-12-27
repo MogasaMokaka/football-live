@@ -1,18 +1,64 @@
 // The only file that talks to Telegram. Group messages are refused unless DRY_RUN is exactly "false".
 const BOT = { 'eng.1': 'TG_TOKEN_EPL', 'esp.1': 'TG_TOKEN_LALIGA', 'ita.1': 'TG_TOKEN_SERIEA', 'ger.1': 'TG_TOKEN_BUNDESLIGA', 'fra.1': 'TG_TOKEN_LIGUE1', general: 'TG_TOKEN_GENERAL' };
 export const isDry = (env) => env.DRY_RUN !== 'false';
+export const isAnimatedEmojiOn = (env) => env.ANIMATED_EMOJI === 'true';
+
+// Custom emoji IDs verified via getStickerSet. RestrictedEmoji is animated; SportsEmoji 🟥 is static custom emoji.
+export const CUSTOM_EMOJI = {
+  '⚽': '5373101763442255191', // goal (RestrictedEmoji, animated)
+  '🟥': '5424750158220893834', // red card (SportsEmoji, custom emoji)
+  '🏁': '5411520005386806155', // full-time (RestrictedEmoji, animated)
+  '🏆': '5409008750893734809', // winner / trophy (RestrictedEmoji, animated)
+  '🥇': '5280735858926822987', // winner / 1st place (RestrictedEmoji, animated)
+  '✅': '5427009714745517609', // tick (RestrictedEmoji, animated)
+  '❌': '5465665476971471368', // cross (RestrictedEmoji, animated)
+};
+export const MAX_CUSTOM_EMOJI = 5;
+const EMOJI_RE = new RegExp(`(${Object.keys(CUSTOM_EMOJI).join('|')})\uFE0F?`, 'g');
+const SKIP_HTML_RE = /(<table\b[^>]*>[\s\S]*?<\/table>|<tg-emoji\b[^>]*>[\s\S]*?<\/tg-emoji>|<[^>]+>)/gi;
+const EMOJI_REFUSED_RE = /custom.?emoji|emoji|document_invalid|sticker|can't parse entities|entity|rich_message/i;
+
+// Wraps at most `max` important emojis in <tg-emoji> tags outside tables, existing tg-emoji tags, and HTML attributes.
+export function animateEmoji(html, max = MAX_CUSTOM_EMOJI, limit = 4096) {
+  if (typeof html !== 'string' || !html) return html;
+  let count = 0, len = html.length;
+  return html.split(SKIP_HTML_RE).map((part, i) => {
+    if (i % 2 === 1 || count >= max) return part; // HTML tag, table, or existing <tg-emoji>
+    return part.replace(EMOJI_RE, (match, base) => {
+      if (count >= max) return match;
+      const wrapped = `<tg-emoji emoji-id="${CUSTOM_EMOJI[base]}">${base}</tg-emoji>`;
+      const grow = wrapped.length - match.length;
+      if (len + grow > limit) return match;
+      count++;
+      len += grow;
+      return wrapped;
+    });
+  }).join('');
+}
+
+// Applies animated emoji only to message HTML (never button labels, polls, or tables).
+function withAnimatedEmoji(method, body) {
+  if (method === 'sendRichMessage' && typeof body.rich_message?.html === 'string') {
+    const html = animateEmoji(body.rich_message.html, MAX_CUSTOM_EMOJI, 30000);
+    return html === body.rich_message.html ? { changed: false, body } : { changed: true, body: { ...body, rich_message: { ...body.rich_message, html } } };
+  }
+  if (method === 'editMessageText' && typeof body.rich_message?.html === 'string') {
+    const html = animateEmoji(body.rich_message.html, MAX_CUSTOM_EMOJI, 30000);
+    return html === body.rich_message.html ? { changed: false, body } : { changed: true, body: { ...body, rich_message: { ...body.rich_message, html } } };
+  }
+  if ((method === 'sendMessage' || method === 'editMessageText') && body.parse_mode === 'HTML' && typeof body.text === 'string') {
+    const text = animateEmoji(body.text, MAX_CUSTOM_EMOJI, 4096);
+    return text === body.text ? { changed: false, body } : { changed: true, body: { ...body, text } };
+  }
+  return { changed: false, body };
+}
 
 // Error texts from fetch can hold the request URL, and that holds the token.
 const safe = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, 'URL').replace(/\d{6,}:[\w-]{20,}/g, '***').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 // The connection was never opened, so nothing can have been posted. Only these codes prove it; Cloudflare's own errors do not.
 const NEVER_OPENED = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
 
-// The answer is one of four kinds:
-//   ok: done.   retry: certainly not done, try again (offline: Telegram was not reached at all).
-//   unknown: it may or may not have been done (5xx, timeout, unreadable or no answer).   Otherwise: refused for good.
-export async function call(env, who, method, body) {
-  const toOwner = String(body.chat_id) === String(env.TG_OWNER_CHAT_ID);
-  if (isDry(env) && !toOwner) throw new Error('Telegram call blocked: dry run');
+async function sendOnce(env, who, method, body) {
   const token = env[BOT[who]], began = Date.now();
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 25000);
   const took = () => `after ${Math.round((Date.now() - began) / 1000)} s`;
@@ -42,6 +88,21 @@ export async function call(env, who, method, body) {
     if (!stop.signal.aborted && http === null && NEVER_OPENED.has(code)) return { ok: false, retry: true, offline: true, wait: 0, error: `${method}: no connection (${code})` };
     return { ok: false, retry: false, unknown: true, error: `${method}: ${stop.signal.aborted ? 'timeout' : `connection lost (${safe(code || e.message || e.name)})`}${http ? `, HTTP ${http}` : ''} ${took()}` };
   } finally { clearTimeout(timer); } // an open timer would keep the Sender running for nothing
+}
+
+// The answer is one of four kinds:
+//   ok: done.   retry: certainly not done, try again (offline: Telegram was not reached at all).
+//   unknown: it may or may not have been done (5xx, timeout, unreadable or no answer).   Otherwise: refused for good.
+export async function call(env, who, method, body) {
+  const toOwner = String(body.chat_id) === String(env.TG_OWNER_CHAT_ID);
+  if (isDry(env) && !toOwner) throw new Error('Telegram call blocked: dry run');
+  const anim = isAnimatedEmojiOn(env) ? withAnimatedEmoji(method, body) : { changed: false, body };
+  const r = await sendOnce(env, who, method, anim.body);
+  // If Telegram explicitly refused custom emoji (4xx, certainly not posted), retry once with normal emojis.
+  if (anim.changed && !r.ok && !r.retry && !r.unknown && EMOJI_REFUSED_RE.test(r.error || '')) {
+    return sendOnce(env, who, method, body);
+  }
+  return r;
 }
 // Private message to the owner from the General bot. Allowed in dry run, because it never reaches the group.
 export const tellOwner = (env, text) => call(env, 'general', 'sendMessage', { chat_id: env.TG_OWNER_CHAT_ID, text: text.slice(0, 4000), link_preview_options: { is_disabled: true } });
