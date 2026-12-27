@@ -42,7 +42,7 @@ export function fixtures(league, day, games, last, opts = {}) {
   // The competition stands above its first match, as soon as the topic shows more than its own league.
   const mixed = list.some((g) => g.league !== league && compLabel(g.league));
   const head = (g, i) => `${mixed && g.league !== list[i - 1]?.league ? `<h4>${compTitle(g)}</h4>` : ''}<p>${withBadgePair(g.league, g.homeId, g.awayId, `<b>${esc(g.homeShort)} vs ${esc(g.awayShort)}</b>`, opts.badges)}</p>`;
-  const facts = (g) => [`🕒 ${hhmm(g.kickoff)}`, g.venue && `📍 ${esc(g.venue)}`];
+  const facts = (g) => [`🕒 ${hhmm(g.kickoff)}`, g.venue && `🏟️ ${esc(g.venue)}`];
   const formOf = (name, f) => { const x = form(f); return `${esc(name)}${x === NO_FORM ? ':' : ''} ${x}`; };
   const more = (g) => [formOf(g.homeShort, g.homeForm), formOf(g.awayShort, g.awayForm), meeting(g)];
   const title = `<h3>📅 ${topicTitle(league)}</h3><p>${longDay(day)}</p>`, legend = `<p>Last 5 games, newest on the right: 🟢 won ⚪ drew 🔴 lost</p>${ZONE}`;
