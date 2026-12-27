@@ -24,22 +24,46 @@ export const CUSTOM_EMOJI = {
   '🏁': OWN_EMOJI.icons.fulltime.id,
   '⏱': OWN_EMOJI.icons.extra_time.id,
   '🏆': OWN_EMOJI.icons.winner.id,
+  '🏟': OWN_EMOJI.icons.stadium.id,
+  '🖥': OWN_EMOJI.icons.var_decision.id,
 };
 export const MAX_CUSTOM_EMOJI = 5;
 const EMOJI_RE = new RegExp(`(${Object.keys(CUSTOM_EMOJI).join('|')})\uFE0F?`, 'g');
 const SKIP_HTML_RE = /(<table\b[^>]*>[\s\S]*?<\/table>|<tg-emoji\b[^>]*>[\s\S]*?<\/tg-emoji>|<[^>]+>)/gi;
 const TG_EMOJI_TAG_RE = /<tg-emoji\b[^>]*>([\s\S]*?)<\/tg-emoji>/gi;
 const EMOJI_REFUSED_RE = /custom.?emoji|emoji|document_invalid|sticker|can't parse entities|entity|rich_message/i;
+const VAR_CANCEL_RE = /\b(cancel|cancelled|canceled|ruled out|no goal|overturned|no penalty|disallowed)\b/i;
+const VAR_CHECK_RE = /\bchecking\b/i;
 
 // Wraps at most `max` important emojis in <tg-emoji> tags outside tables, existing tg-emoji tags, and HTML attributes.
+// Context rules:
+// - ⏱ is animated as extra_time ONLY on EXTRA TIME lines (never on VAR minute lines).
+// - 🖥 VAR uses var_check (checking), var_cancelled (red X), or var_decision (green tick).
+// - 🟥 uses second_yellow (two cards) when the message contains "(second yellow)".
 export function animateEmoji(html, max = MAX_CUSTOM_EMOJI, limit = 4096) {
   if (typeof html !== 'string' || !html) return html;
+  const isSecondYellow = /\(second yellow\)/i.test(html);
+  const varId = VAR_CHECK_RE.test(html)
+    ? OWN_EMOJI.icons.var_check.id
+    : VAR_CANCEL_RE.test(html)
+      ? OWN_EMOJI.icons.var_cancelled.id
+      : OWN_EMOJI.icons.var_decision.id;
   let count = 0, len = html.length;
   return html.split(SKIP_HTML_RE).map((part, i) => {
     if (i % 2 === 1 || count >= max) return part; // HTML tag, table, or existing <tg-emoji>
-    return part.replace(EMOJI_RE, (match, base) => {
+    return part.replace(EMOJI_RE, (match, base, offset, full) => {
       if (count >= max) return match;
-      const wrapped = `<tg-emoji emoji-id="${CUSTOM_EMOJI[base]}">${base}</tg-emoji>`;
+      // Keep ⏱ normal on VAR minute lines (only animate on EXTRA TIME lines)
+      if (base === '⏱') {
+        const lineStart = full.lastIndexOf('\n', offset) + 1;
+        const lineEnd = full.indexOf('\n', offset);
+        const line = full.slice(lineStart, lineEnd === -1 ? full.length : lineEnd);
+        if (!/EXTRA TIME/i.test(line)) return match;
+      }
+      let id = CUSTOM_EMOJI[base];
+      if (base === '🖥') id = varId;
+      else if (base === '🟥' && isSecondYellow) id = OWN_EMOJI.icons.second_yellow.id;
+      const wrapped = `<tg-emoji emoji-id="${id}">${base}</tg-emoji>`;
       const grow = wrapped.length - match.length;
       if (len + grow > limit) return match;
       count++;

@@ -112,68 +112,79 @@ def draw_cross(d, cx, cy, r=66, color=RED):
 def frame_goal(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    # Ball flies into net (0..0.45), net ripples (0.45..0.8), settles smoothly (0.8..1)
-    p = ease(min(1.0, t / 0.45))
-    bulge = 22 * math.sin(max(0.0, (t - 0.4) / 0.4) * math.pi) if 0.4 <= t <= 0.8 else 0.0
-    draw_net(d, 72, 92, 344, 290, bulge=bulge)
-    bx = 78 + (246 - 78) * p
-    by = 290 - 115 * math.sin(p * math.pi * 0.82)
-    br = 54 - 8 * p
-    ball(d, bx, by, br, rot=t * 2 * math.pi)
+    # Thick simplified goal frame (only 2 vertical + 1 horizontal net line) so it reads crisp at 20 px
+    bulge = 18 * math.sin(max(0.0, (t - 0.38) / 0.42) * math.pi) if 0.38 <= t <= 0.8 else 0.0
+    x0, y0, x1, y1 = 42, 54, 358, 326
+    # Few thick net lines
+    d.line([148 + bulge * 0.6, y0 + 18, 148 + bulge * 0.6, y1 - 8], fill=(226, 232, 240, 235), width=14)
+    d.line([252 + bulge * 0.6, y0 + 18, 252 + bulge * 0.6, y1 - 8], fill=(226, 232, 240, 235), width=14)
+    d.line([x0 + 18, 190 + bulge * 0.3, x1 - 18, 190 + bulge * 0.3], fill=(226, 232, 240, 235), width=14)
+    # Thick posts
+    d.line([x0, y1, x0, y0, x1, y0, x1, y1], fill=WHITE, width=42)
+    d.line([x0, y1, x0, y0, x1, y0, x1, y1], fill=INK, width=16)
+    # Big ball filling more of the frame
+    p = ease(min(1.0, t / 0.42))
+    bx = 110 + (226 - 110) * p
+    by = 290 - 92 * math.sin(p * math.pi * 0.78)
+    ball(d, bx, by, 92 - 8 * p, rot=t * 2 * math.pi)
     return im
 
 
 def frame_assist(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    # Geometric unbranded boot kicks ball from left to right
-    swing = math.sin(min(1.0, t / 0.5) * math.pi)
-    # Ball moves after impact (t >= 0.25)
-    kp = ease(max(0.0, (t - 0.22) / 0.55))
-    bx = 226 + 108 * kp
-    by = 248 - 78 * math.sin(kp * math.pi * 0.85)
-    if kp > 0.05:
-        d.arc([160, 120, 340, 290], start=190, end=275, fill=GREEN, width=10)
-    ball(d, bx, by, 52, rot=kp * 2 * math.pi)
-    # Boot shape (clean geometric polygon, unbranded)
-    ox = -38 + 46 * swing
-    oy = 20 - 18 * swing
+    # Real low-cut football boot seen from the side, large, kicking the ball
+    swing = math.sin(min(1.0, t / 0.48) * math.pi)
+    kp = ease(max(0.0, (t - 0.20) / 0.58))
+    # Ball
+    bx = 266 + 66 * kp
+    by = 236 - 86 * math.sin(kp * math.pi * 0.85)
+    ball(d, bx, by, 68, rot=kp * 2 * math.pi)
+    # Low-cut boot (side profile, unbranded, bold blue with white sole & studs)
+    ox = -22 + 34 * swing
+    oy = 16 - 12 * swing
     boot = [
-        (54 + ox, 150 + oy),
-        (118 + ox, 150 + oy),
-        (126 + ox, 224 + oy),
-        (208 + ox, 250 + oy),
-        (212 + ox, 286 + oy),
-        (54 + ox, 286 + oy),
+        (36 + ox, 186 + oy),   # heel top
+        (78 + ox, 186 + oy),   # ankle collar dip
+        (112 + ox, 206 + oy),  # low-cut collar
+        (146 + ox, 174 + oy),  # tongue
+        (190 + ox, 212 + oy),  # instep
+        (246 + ox, 250 + oy),  # toe box
+        (254 + ox, 286 + oy),  # toe tip
+        (32 + ox, 286 + oy),   # heel base
     ]
-    d.polygon(boot, fill=BLUE, outline=INK, width=12)
-    # Sole & studs
-    d.rectangle([56 + ox, 274 + oy, 208 + ox, 292 + oy], fill=WHITE, outline=INK, width=6)
-    for sx in (76, 126, 178):
-        d.rectangle([sx + ox, 290 + oy, sx + 16 + ox, 306 + oy], fill=INK)
+    d.polygon(boot, fill=BLUE, outline=INK, width=16)
+    # White soleplate
+    d.rounded_rectangle([32 + ox, 274 + oy, 252 + ox, 300 + oy], radius=10, fill=WHITE, outline=INK, width=10)
+    # Studs (4 firm-ground studs)
+    for sx in (48, 96, 178, 224):
+        d.polygon([(sx + ox, 298 + oy), (sx + 18 + ox, 298 + oy), (sx + 14 + ox, 326 + oy), (sx + 4 + ox, 326 + oy)], fill=INK)
+    # Simple white lace stripes on instep
+    for lx, ly in ((152, 202), (170, 216), (188, 230)):
+        d.line([lx + ox, ly + oy, lx + 12 + ox, ly - 10 + oy], fill=WHITE, width=10)
     return im
 
 
 def frame_pen_scored(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    draw_net(d, 56, 78, 344, 240, bulge=10 * math.sin(t * 2 * math.pi))
-    ball(d, 200, 150, 44, rot=t * 2 * math.pi)
-    prog = ease(min(1.0, t / 0.5))
-    draw_check(d, 200, 292, scale=0.95, prog=prog, color=GREEN)
+    # Simple goal corner hint + BIG bold green check mark
+    d.line([44, 170, 44, 48, 356, 48, 356, 170], fill=WHITE, width=28)
+    d.line([44, 170, 44, 48, 356, 48, 356, 170], fill=INK, width=10)
+    ball(d, 200, 126, 48, rot=t * 2 * math.pi)
+    prog = ease(min(1.0, t / 0.45))
+    draw_check(d, 200, 260, scale=1.45, prog=prog, color=GREEN)
     return im
 
 
 def frame_pen_missed(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    draw_net(d, 48, 86, 260, 256)
-    p = ease(min(1.0, t / 0.6))
-    bx = 120 + 210 * p
-    by = 290 - 150 * p
-    ball(d, bx, by, 44, rot=p * 2 * math.pi)
-    if t > 0.35:
-        draw_cross(d, 286, 286, r=52, color=RED)
+    p = ease(min(1.0, t / 0.5))
+    # Ball sailing high/wide past top-right
+    ball(d, 250 + 50 * p, 120 - 30 * p, 48, rot=p * 2 * math.pi)
+    # BIG bold red cross filling the main area
+    draw_cross(d, 192, 224, r=104, color=RED)
     return im
 
 
@@ -228,20 +239,22 @@ def frame_red(t):
 def frame_offside(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
-    ang = -20 + 28 * math.sin(t * 2 * math.pi)
+    # Entire linesman flag kept well inside 400x400 safe margins at every frame of the animation!
+    ang = -10 + 16 * math.sin(t * 2 * math.pi)
     rad = math.radians(ang)
-    px, py = 112, 336
-    tx = px + math.sin(rad + 0.35) * 260
-    ty = py - math.cos(rad + 0.35) * 260
-    # Flag pennant
-    fx = tx + 116
-    fy = ty + 24
-    mx, my = tx + 24, ty + 112
-    d.polygon([(tx, ty), (fx, fy), (mx, my)], fill=YELLOW, outline=INK, width=10)
-    d.polygon([(tx, ty), ((tx + fx) / 2, (ty + fy) / 2), ((tx + mx) / 2, (ty + my) / 2)], fill=RED, outline=INK, width=6)
+    px, py = 112, 344
+    tx = px + math.sin(rad + 0.16) * 236
+    ty = py - math.cos(rad + 0.16) * 236
+    # Flag pennant strictly inside [x: tx..tx+155, y: ty..ty+120]
+    fx = min(358, tx + 150)
+    fy = max(46, ty + 28)
+    mx, my = min(300, tx + 42), ty + 128
+    # Flag: bold checkered yellow/red pennant
+    d.polygon([(tx, ty), (fx, fy), (mx, my)], fill=YELLOW, outline=INK, width=14)
+    d.polygon([(tx, ty), ((tx + fx) / 2, (ty + fy) / 2), ((tx + mx) / 2, (ty + my) / 2)], fill=RED, outline=INK, width=8)
     # Pole
-    d.line([px, py, tx, ty], fill=WHITE, width=26)
-    d.line([px, py, tx, ty], fill=INK, width=10)
+    d.line([px, py, tx, ty], fill=WHITE, width=30)
+    d.line([px, py, tx, ty], fill=INK, width=12)
     return im
 
 
@@ -267,8 +280,39 @@ def frame_var_decision(t):
     im = Image.new("RGBA", (S, S), CLEAR)
     d = ImageDraw.Draw(im)
     draw_monitor(d)
-    prog = ease(min(1.0, t / 0.55))
-    draw_check(d, 200, 178, scale=0.82, prog=prog, color=GREEN)
+    prog = ease(min(1.0, t / 0.5))
+    draw_check(d, 200, 178, scale=0.95, prog=prog, color=GREEN)
+    return im
+
+
+def frame_var_cancelled(t):
+    im = Image.new("RGBA", (S, S), CLEAR)
+    d = ImageDraw.Draw(im)
+    draw_monitor(d)
+    draw_cross(d, 200, 175, r=62, color=RED)
+    return im
+
+
+def frame_stadium(t):
+    im = Image.new("RGBA", (S, S), CLEAR)
+    d = ImageDraw.Draw(im)
+    # Floodlight glow turning on smoothly (0.2 -> 1.0 -> 0.5)
+    glow = 0.25 + 0.75 * math.sin(t * math.pi)
+    ga = int(190 * glow)
+    for lx in (90, 310):
+        # Pole
+        d.line([lx, 176, lx, 86], fill=WHITE, width=22)
+        d.line([lx, 176, lx, 86], fill=INK, width=8)
+        # Light cone
+        d.polygon([(lx, 96), (lx - 58, 220), (lx + 58, 220)], fill=(253, 224, 71, int(ga * 0.45)))
+        # Floodlight lamp head
+        d.rounded_rectangle([lx - 26, 68, lx + 26, 102], radius=10, fill=YELLOW if glow > 0.4 else SLATE, outline=INK, width=8)
+    # Stadium bowl (flat geometric, unbranded)
+    d.rounded_rectangle([38, 176, 362, 326], radius=48, fill=SLATE, outline=INK, width=16)
+    d.ellipse([64, 212, 336, 304], fill=GREEN_DARK, outline=WHITE, width=10)
+    # Center pitch line
+    d.line([200, 218, 200, 298], fill=WHITE, width=8)
+    d.ellipse([172, 240, 228, 276], outline=WHITE, width=8)
     return im
 
 
@@ -387,12 +431,14 @@ ICONS = [
     ("offside", "🚩", frame_offside),
     ("var_check", "🖥", frame_var_check),
     ("var_decision", "🖥", frame_var_decision),
+    ("var_cancelled", "🖥", frame_var_cancelled),
     ("sub", "🔄", frame_sub),
     ("kickoff", "🟢", frame_kickoff),
     ("halftime", "⏸", frame_halftime),
     ("fulltime", "🏁", frame_fulltime),
     ("extra_time", "⏱", frame_extra_time),
     ("winner", "🏆", frame_winner),
+    ("stadium", "🏟", frame_stadium),
 ]
 
 

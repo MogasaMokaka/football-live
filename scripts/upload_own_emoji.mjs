@@ -32,12 +32,14 @@ export const OWN_EMOJI_DEFS = [
   ['offside', '🚩'],
   ['var_check', '🖥'],
   ['var_decision', '🖥'],
+  ['var_cancelled', '🖥'],
   ['sub', '🔄'],
   ['kickoff', '🟢'],
   ['halftime', '⏸'],
   ['fulltime', '🏁'],
   ['extra_time', '⏱'],
   ['winner', '🏆'],
+  ['stadium', '🏟'],
 ];
 
 async function tgJson(method, body) {

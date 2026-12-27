@@ -37,7 +37,7 @@ export function order(x) {
 
 export function scorer(g) {
   if (!g.name) return 'scorer to be confirmed';
-  const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `assist: ${g.as}`].filter(Boolean);
+  const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `👟 ${g.as}`].filter(Boolean);
   return g.name + (extra.length ? ` (${extra.join(', ')})` : '');
 }
 export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n🏟️ ${esc(m.venue)}` : ''}${compLine(m)}`;

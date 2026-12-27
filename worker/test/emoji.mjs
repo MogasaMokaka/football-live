@@ -26,7 +26,7 @@ import {
   withFlag,
 } from '../src/badges.js';
 import { applyBoard, fresh } from '../src/engine.js';
-import { board, fullTime, goal, halfTime, kickoff, red } from '../src/format.js';
+import { board, etStart, fullTime, goal, halfTime, kickoff, red, scorer, varNote } from '../src/format.js';
 import { dayResults, fixtures, nightResults } from '../../actions/posts.mjs';
 
 const teamCodes = JSON.parse(fs.readFileSync(new URL('../../config/team_codes.json', import.meta.url), 'utf8'));
@@ -47,17 +47,36 @@ await test('both switches default to off and only turn on for exact "true"', asy
   assert.equal(isClubBadgesOn({ CLUB_BADGES: 'true' }), true);
 });
 
-await test('CUSTOM_EMOJI uses only our own 17-icon pack and never mixes with another pack', async () => {
-  assert.equal(Object.keys(OWN_EMOJI.icons).length, 17);
+await test('CUSTOM_EMOJI uses only our own 19-icon pack and never mixes with another pack', async () => {
+  assert.equal(Object.keys(OWN_EMOJI.icons).length, 19);
   const ownIds = new Set(Object.values(OWN_EMOJI.icons).map((x) => x.id));
-  assert.equal(ownIds.size, 17); // every own icon ID unique
+  assert.equal(ownIds.size, 19); // every own icon ID unique
   for (const [emoji, id] of Object.entries(CUSTOM_EMOJI)) {
     assert.ok(ownIds.has(id), `${emoji} (${id}) must come from our own pack`);
   }
   assert.equal(CUSTOM_EMOJI['👟'], OWN_EMOJI.icons.assist.id);
   assert.equal(CUSTOM_EMOJI['🟥'], OWN_EMOJI.icons.red.id);
   assert.equal(CUSTOM_EMOJI['🟨'], OWN_EMOJI.icons.yellow.id);
+  assert.equal(CUSTOM_EMOJI['🏟'], OWN_EMOJI.icons.stadium.id);
   assert.ok(!Object.values(CUSTOM_EMOJI).includes('5424750158220893834'));
+});
+
+await test('context rules: VAR check/stands/cancelled, second yellow two-card, normal ⏱ on VAR, (👟 Name)', async () => {
+  const m = { event_id: '1', league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 1, away_score: 0, state: {} };
+  const vStands = animateEmoji(varNote(m, { d: "72'", text: () => '🖥 VAR: Goal stands' }, [1, 0], false));
+  const vCancel = animateEmoji(varNote(m, { d: "72'", text: () => '🖥 VAR: No penalty' }, [1, 0], false));
+  const vCheck = animateEmoji('<b>🖥 VAR Checking: possible red card</b>\nArsenal 1–0 Chelsea\n⏱ 72\'');
+  assert.ok(vStands.includes(OWN_EMOJI.icons.var_decision.id));
+  assert.ok(vCancel.includes(OWN_EMOJI.icons.var_cancelled.id));
+  assert.ok(vCheck.includes(OWN_EMOJI.icons.var_check.id));
+  // ⏱ stays normal on VAR minute lines, animates only on EXTRA TIME lines
+  assert.ok(vStands.includes('\n⏱ 72\'') && !vStands.includes(OWN_EMOJI.icons.extra_time.id));
+  assert.ok(animateEmoji(etStart(m)).includes(OWN_EMOJI.icons.extra_time.id));
+  // Second yellow uses two-card icon with 🟥 fallback
+  const sy = animateEmoji(red(m, { t: 'away', s: [1, 0], d: "41'", name: 'James', sy: true }));
+  assert.ok(sy.includes(`<tg-emoji emoji-id="${OWN_EMOJI.icons.second_yellow.id}">🟥</tg-emoji>`));
+  // (👟 Name) in scorer helper (used by half-time, full-time, and night results)
+  assert.equal(scorer({ name: 'Bukayo Saka', as: 'Martin Ødegaard' }), 'Bukayo Saka (👟 Martin Ødegaard)');
 });
 
 await test('all 196 club badge IDs are unique and top 5 leagues are 100% (96/96)', async () => {

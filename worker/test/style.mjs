@@ -21,13 +21,8 @@ for (const { name, text } of all) {
 assert.ok(all.length >= 45, `only ${all.length} message types were built`);
 // The approved look, word for word, from the daily posts' own code.
 const fx = all.find((x) => x.name === 'Daily fixtures (3 or fewer)').text;
-<<<<<<< HEAD
-assert.match(fx, /<h4>🏆 Supercoppa<\/h4><p><b>Inter Milan vs Lazio<\/b><\/p><ul><li>🕒 23:00<\/li><li>📍 San Siro<\/li><li>Inter Milan 🟢⚪🔴⚪🟢<\/li><li>Lazio 🟢🟢⚪🟢🟢<\/li><li>🔁 Last meeting: Lazio 0–2 Inter Milan \(13 May 2026\)<\/li><\/ul>/);
-assert.match(all.find((x) => x.name === 'Weekend round-up').text, /<h4>Premier League<\/h4><ul><li>🥇 Arsenal, 37 points \(6 ahead of Man City\)<\/li><li>⚽ Most goals: Erling Haaland, 15<\/li><li>👟 Most assists: Florian Wirtz, Declan Rice, 6<\/li><\/ul>/);
-=======
 assert.match(fx, /<h4>🏆 Supercoppa<\/h4><p><b>Inter Milan vs Lazio<\/b><\/p><ul><li>🕒 23:00<\/li><li>🏟️ San Siro<\/li><li>Inter Milan 🟢⚪🔴⚪🟢<\/li><li>Lazio 🟢🟢⚪🟢🟢<\/li><li>🔁 Last meeting: Lazio 0–2 Inter Milan \(13 May 2026\)<\/li><\/ul>/);
-assert.match(all.find((x) => x.name === 'Weekend round-up').text, /<h4>Premier League<\/h4><ul><li>🥇 Arsenal, 37 points \(6 ahead of Man City\)<\/li><li>⚽ Most goals: Erling Haaland, 15<\/li><li>🅰️ Most assists: Florian Wirtz, Declan Rice, 6<\/li><\/ul>/);
->>>>>>> animated-emoji
+assert.match(all.find((x) => x.name === 'Weekend round-up').text, /<h4>Premier League<\/h4><ul><li>🥇 Arsenal, 37 points \(6 ahead of Man City\)<\/li><li>⚽ Most goals: Erling Haaland, 15<\/li><li>👟 Most assists: Florian Wirtz, Declan Rice, 6<\/li><\/ul>/);
 // Merging, late signs and score corrections keep the header on line 1 and the competition on line 2, also for messages from before the change.
 const cup = { league: 'eng.fa', home_short: 'Arsenal', away_short: 'Leeds', state: {} }, k = (d, t) => ({ d, text: () => t });
 const a = F.moments(cup, [k("10'", '🧤 A')], [0, 0]), b = F.moments(cup, [k("12'", ['🔄 Leeds: ⬆️ X ⬇️ Y', '🔄 Leeds: ⬆️ V ⬇️ W'])], [1, 0]);
