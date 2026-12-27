@@ -32,9 +32,8 @@ async function topics() {
     for (const [kind, name] of [['main', main], ['live', live]]) {
       const have = cfg.leagues[id][kind];
       if (have) {
-        // There is no "get topic" call. Renaming to the same name changes nothing but proves it exists.
-        const r = await tg('GENERAL', 'editForumTopic', { chat_id, message_thread_id: have, name });
-        console.log(name, have, r.ok || /NOT_MODIFIED/i.test(r.description) ? 'exists' : 'PROBLEM: ' + r.description);
+        // Never rename a topic that already exists (preserves manual edits made in the group).
+        console.log(name, have, 'exists (skipped rename)');
       } else {
         const t = must(await tg('GENERAL', 'createForumTopic', { chat_id, name }), 'create ' + name);
         cfg.leagues[id][kind] = t.message_thread_id;

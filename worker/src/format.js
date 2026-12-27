@@ -6,6 +6,7 @@
 import { knownCode, newCode } from './codes.js';
 import { ALL_COMPS, compLabel, compName, compOf, generalName } from './competitions.js';
 import { badgePair, withBadgePair, withFlag } from './badges.js';
+import { icon } from './icons.js';
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -35,24 +36,30 @@ export function order(x) {
   return x.p >= 2 && at <= HALF ? HALF + 1 : at;
 }
 
-export function scorer(g) {
+export function scorer(g, opts = {}) {
   if (!g.name) return 'scorer to be confirmed';
-  const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `assist: ${g.as}`].filter(Boolean);
+  const extra = [g.og ? 'own goal' : g.pen ? 'penalty' : g.how, g.as && `${icon('assist', opts.icons)} ${g.as}`].filter(Boolean);
   return g.name + (extra.length ? ` (${extra.join(', ')})` : '');
 }
-export const kickoff = (m, opts = {}) => `🟢 KICK-OFF: ${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}${aggText(m)}${replayText(m)}${m.venue ? `\n🏟️ ${esc(m.venue)}` : ''}${compLine(m)}`;
+const gap = (m, opts) => (opts.badges && badgePair(m.league, m.home_id, m.away_id, opts.disabledBadges) ? '\n' : '');
+export const kickoff = (m, opts = {}) => `${icon('kickoff', opts.icons)} KICK-OFF:${gap(m, opts) ? `\n\n${withBadgePair(m.league, m.home_id, m.away_id, `${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`, opts.badges, opts.disabledBadges)}\n` : ` ${teamLabel(m, 'home')} vs ${teamLabel(m, 'away')}`}${aggText(m)}${replayText(m)}${m.venue ? `\n${icon('stadium', opts.icons)} ${esc(m.venue)}` : ''}${compLine(m)}`;
 export function goal(m, g, opts = {}) {
   const [h, a] = g.s.map((x, i) => (g.t === ['home', 'away'][i] ? `<b>${x}</b>` : x));
-  const text = `<b>⚽ GOAL! ${teamLabel(m, g.t)}</b>\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}\n${g.d} ${esc(scorer({ ...g, as: null }))}${g.as ? `\n🅰️ ${esc(g.as)}` : ''}${compLine(m)}`;
-  return g.off ? `<s>${text}</s>\n❌ ${g.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
+  const sp = gap(m, opts);
+  const text = `<b>${icon('goal', opts.icons)} GOAL! ${teamLabel(m, g.t)}</b>\n${sp}${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${aggText(m)}${sp}\n${g.d} ${esc(scorer({ ...g, as: null }, opts))}${g.as ? `\n${icon('assist', opts.icons)} ${esc(g.as)}` : ''}${compLine(m)}`;
+  return g.off ? `<s>${text}</s>\n${g.why === 'var' ? icon('no_goal', opts.icons) : '❌'} ${g.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
 }
-export const goalOff = (m, g) => `🚫 ${g.why === 'var' ? 'NO GOAL!' : 'Score corrected:'} ${title(m, g.o[0], g.o[1])}\n${g.d} ${g.name ? `${esc(g.name)}'s goal` : 'The goal'} ${g.why === 'var' ? 'is ruled out after a VAR review' : 'has been removed'}${compLine(m)}`;
-export const red = (m, r, opts = {}) => `${r.off ? '↩️ Red card cancelled:' : '🟥 RED CARD!'} ${teamLabel(m, r.t)}\n${r.d} ${esc(r.name || 'Player to be confirmed')}${r.sy && !r.off ? ' (second yellow)' : ''}\n${withBadgePair(m.league, m.home_id, m.away_id, title(m, r.s[0], r.s[1]), opts.badges, opts.disabledBadges)}${r.var && !r.off ? '\n🖥 Upgraded to red after a VAR review' : ''}${compLine(m)}`;
+export const goalOff = (m, g, opts = {}) => `${g.why === 'var' ? icon('no_goal', opts.icons) : '🚫'} ${g.why === 'var' ? 'NO GOAL!' : 'Score corrected:'} ${title(m, g.o[0], g.o[1])}\n${g.d} ${g.name ? `${esc(g.name)}'s goal` : 'The goal'} ${g.why === 'var' ? 'is ruled out after a VAR review' : 'has been removed'}${compLine(m)}`;
+export const red = (m, r, opts = {}) => {
+  const sp = gap(m, opts);
+  const lead = r.off ? '↩️ Red card cancelled:' : `${r.sy ? icon('second_yellow', opts.icons) : icon('red', opts.icons)} RED CARD!`;
+  return `${lead} ${teamLabel(m, r.t)}\n${sp}${withBadgePair(m.league, m.home_id, m.away_id, title(m, r.s[0], r.s[1]), opts.badges, opts.disabledBadges)}${sp}\n${r.d} ${esc(r.name || 'Player to be confirmed')}${r.sy && !r.off ? ' (second yellow)' : ''}${r.var && !r.off ? `\n${icon('var_decision', opts.icons)} Upgraded to red after a VAR review` : ''}${compLine(m)}`;
+};
 export const redOff = (m, r) => `↩️ ${r.d} ${esc(r.name || 'The player')}'s red card has been cancelled\n${title(m)}${compLine(m)}`;
-export const etStart = (m) => `⏱ EXTRA TIME: ${title(m)}${aggText(m)}${compLine(m)}`;
+export const etStart = (m, opts = {}) => `${icon('extra_time', opts.icons)} EXTRA TIME: ${title(m)}${aggText(m)}${compLine(m)}`;
 export const etHalfTime = (m) => `⏸ Extra time HT: ${title(m)}${aggText(m)}${compLine(m)}`;
 export const penStart = (m) => `🎯 PENALTY SHOOTOUT: ${title(m)}${aggText(m)}${compLine(m)}`;
-export const penKick = (m, k, score) => `🎯 ${k.ok ? '✅ SCORED' : '❌ MISSED'}: ${esc(k.name || 'Player')} (${esc(teamName(m, k.t))})\nPenalties: ${esc(teamName(m, 'home'))} <b>${score[0]}–${score[1]}</b> ${esc(teamName(m, 'away'))}${k.n ? `\nKick ${k.n}${k.n > 5 ? ' (sudden death)' : ''}` : ''}${compLine(m)}`;
+export const penKick = (m, k, score, opts = {}) => `🎯 ${k.ok ? `${icon('pen_scored', opts.icons)} SCORED` : `${icon('pen_missed', opts.icons)} MISSED`}: ${esc(k.name || 'Player')} (${esc(teamName(m, k.t))})\nPenalties: ${esc(teamName(m, 'home'))} <b>${score[0]}–${score[1]}</b> ${esc(teamName(m, 'away'))}${k.n ? `\nKick ${k.n}${k.n > 5 ? ' (sudden death)' : ''}` : ''}${compLine(m)}`;
 
 const num = (x) => (x == null ? null : Number(x));
 export function compactStats(stats) {
@@ -69,22 +76,22 @@ export function tableCode(m, t) {
   return of(t) || newCode(m[`${t}_code`], teamName(m, t), new Set([of(other) || (t === 'away' && tableCode(m, 'home'))]));
 }
 const table = (m, rows) => `<table bordered compact><tr><th align="center">${esc(tableCode(m, 'home'))}</th><th></th><th align="center">${esc(tableCode(m, 'away'))}</th></tr>${rows.map(([l, x, y]) => `<tr><td align="center">${x}</td><td align="center">${l}</td><td align="center">${y}</td></tr>`).join('')}</table>`;
-const goalLine = (m, g) => [order(g), `<li>⚽ ${esc(g.d)} <b>${esc(teamName(m, g.t))}</b>: ${esc(scorer(g))}</li>`];
-const redLine = (m, r) => [order(r), `<li>🟥 ${esc(r.d)} <b>${esc(teamName(m, r.t))}</b>: ${esc(r.name || 'Unknown')}</li>`];
+const goalLine = (m, g, opts = {}) => [order(g), `<li>${icon('goal', opts.icons)} ${esc(g.d)} <b>${esc(teamName(m, g.t))}</b>: ${esc(scorer(g, opts)).replace(/&lt;(\/?tg-emoji[^&]*)&gt;/g, '<$1>')}</li>`];
+const redLine = (m, r, opts = {}) => [order(r), `<li>${r.sy ? icon('second_yellow', opts.icons) : icon('red', opts.icons)} ${esc(r.d)} <b>${esc(teamName(m, r.t))}</b>: ${esc(r.name || 'Unknown')}</li>`];
 // facts: finished lines that go first; lines: goals and cards, put in match order.
 const list = (lines, facts = []) => { const all = [...facts.map((f) => `<li>${f}</li>`), ...lines.sort((a, b) => a[0] - b[0]).map((x) => x[1])]; return all.length ? `<ul>${all.join('')}</ul>` : ''; };
 export function halfTime(m, S, opts = {}) {
-  const goals = S.goals.filter((g) => !g.off && order(g) <= HALF).map((g) => goalLine(m, g));
-  return `<h3>⏸ Half-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m, ...S.ht), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(goals)}${S.hst ? table(m, S.hst) : ''}`;
+  const goals = S.goals.filter((g) => !g.off && order(g) <= HALF).map((g) => goalLine(m, g, opts));
+  return `<h3>${icon('halftime', opts.icons)} Half-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m, ...S.ht), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(goals)}${S.hst ? table(m, S.hst) : ''}`;
 }
 export function fullTime(m, S, opts = {}) {
-  const items = [...S.goals.filter((g) => !g.off).map((g) => goalLine(m, g)), ...S.reds.filter((r) => !r.off).map((r) => redLine(m, r))];
+  const items = [...S.goals.filter((g) => !g.off).map((g) => goalLine(m, g, opts)), ...S.reds.filter((r) => !r.off).map((r) => redLine(m, r, opts))];
   const hasPen = !!(S.pen && S.pen[0] !== S.pen[1]);
   const aet = S.aet || (S.et && !hasPen && !S.pen) ? ' (AET)' : '', facts = [];
   if (hasPen) facts.push(`🎯 <b>${esc(teamName(m, S.pen[0] > S.pen[1] ? 'home' : 'away'))}</b> won ${Math.max(...S.pen)}–${Math.min(...S.pen)} on penalties`);
   if ((S.et || S.aet) && S.ft90) facts.push(`After 90 minutes: ${S.ft90[0]}–${S.ft90[1]}`);
   if (S.ht) facts.push(`Half-time: ${S.ht[0]}–${S.ht[1]}`);
-  let s = `<h3>🏁 Full-time${aet}: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(items, facts)}`;
+  let s = `<h3>${icon('fulltime', opts.icons)} Full-time${aet}: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}</h3><p>${displayComp(m)}${replayText(m)}</p>${list(items, facts)}`;
   if (S.st) {
     s += table(m, S.st.slice(0, 4));
     if (S.st.length > 4) s += `<details><summary>More stats</summary>${table(m, S.st.slice(4))}</details>`;
@@ -107,7 +114,12 @@ export const notice = (m, what) => `⚠️ ${what}: ${esc(teamName(m, 'home'))} 
 export const momentsHeader = (m, score) => `<b>🎙 ${title(m, ...score)}${aggText(m)}</b>`;
 const LABELS = new Set(ALL_COMPS.map(compLabel).filter(Boolean).map(esc)), isLabel = (line) => LABELS.has(line);
 // A VAR decision for the main topic. x.text gives "🖥 VAR: ...".
-export const varNote = (m, x, score, late) => `${late ? LATE : ''}<b>${esc(x.text(m))}</b>\n${title(m, ...score)}${aggText(m)}\n⏱ ${x.d}${compLine(m)}`;
+const varIconKey = (txt) => (/\bchecking\b/i.test(txt) ? 'var_check' : /\b(cancel|cancelled|canceled|ruled out|no goal|overturned|no penalty|no red card|disallowed)\b/i.test(txt) ? 'var_cancelled' : 'var_decision');
+export const varNote = (m, x, score, late, opts = {}) => {
+  const raw = x.text(m), sp = gap(m, opts);
+  const body = esc(raw).replace(/^🖥/, icon(varIconKey(raw), opts.icons));
+  return `${late ? LATE : ''}<b>${body}</b>\n${sp}${withBadgePair(m.league, m.home_id, m.away_id, title(m, ...score), opts.badges, opts.disabledBadges)}${aggText(m)}${sp}\n⏱ ${x.d}${compLine(m)}`;
+};
 // One bold header per message, then one line per moment (several substitutions at once: a line each). Each moment's text is a
 // function of the match, so it can use short codes.
 export function moments(m, list, score) {
@@ -128,27 +140,28 @@ export function newHeader(text, header) {
 }
 
 // Big moments for the General topic. x is the goal or red card behind it, S the engine's memory of the match.
-export function big(m, S, type, x) {
-  const name = (t) => esc(teamName(m, t)), league = generalName(m.league);
+export function big(m, S, type, x, opts = {}) {
+  const name = (t) => esc(teamName(m, t)), league = generalName(m.league), sp = gap(m, opts);
+  const matchLine = (h = m.home_score, a = m.away_score) => `${sp}${withBadgePair(m.league, m.home_id, m.away_id, title(m, h, a), opts.badges, opts.disabledBadges)}${sp}`;
   if (type === 'upset') {
     const other = x.t === 'home' ? 'away' : 'home';
     const pen = S.pen && S.pen[0] !== S.pen[1] ? ` (${Math.max(...S.pen)}–${Math.min(...S.pen)} on pens)` : '';
-    return `<b>🔥 Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\nFull-time: ${title(m)}${aggText(m)}${pen}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}${pen}${sp}\n${league}`;
   }
   if (type === 'shootout') {
     const hi = Math.max(...S.pen), lo = Math.min(...S.pen);
-    return `<b>🔥 Shootout drama! ${name(x.t)} win ${hi}–${lo} on penalties!</b>\n${title(m)}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} Shootout drama! ${name(x.t)} win ${hi}–${lo} on penalties!</b>\n${matchLine()}\n${league}`;
   }
   if (type === 'leader' || type === 'comeback') {
     const score = [m.home_score, m.away_score], diff = x.t === 'home' ? score[0] - score[1] : score[1] - score[0];
     const what = type === 'leader' ? (diff < 0 ? `Leaders ${name(x.t)} lose!` : `Leaders ${name(x.t)} are held!`)
       : `Comeback! ${name(x.t)} ${diff > 0 ? 'win' : 'draw'} from ${x.down[0]}–${x.down[1]} down`;
-    return `<b>🔥 ${what}</b>\nFull-time: ${title(m)}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} ${what}</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${sp}\n${league}`;
   }
   const s = x.s, bold = s.map((n, i) => (x.t === ['home', 'away'][i] && type !== 'red' ? `<b>${n}</b>` : n));
   const head = { late: `Late goal! ${name(x.t)} go ahead`, equaliser: `Late equaliser for ${name(x.t)}!`, hat: `Hat-trick! ${esc(x.name || '')}`, red: `Red card in a big game! ${name(x.t)} down to ten` }[type];
-  const text = `<b>🔥 ${head}</b>\n${title(m, ...bold)}\n${x.d} ${type === 'red' ? `🟥 ${esc(x.name || 'Player to be confirmed')}` : `⚽ ${esc(scorer({ ...x, as: null }))}`}\n${league}`;
-  return x.off ? `<s>${text}</s>\n❌ ${type === 'red' ? 'Red card cancelled' : x.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
+  const text = `<b>${icon('fire', opts.icons)} ${head}</b>\n${matchLine(...bold)}\n${x.d} ${type === 'red' ? `${icon('red', opts.icons)} ${esc(x.name || 'Player to be confirmed')}` : `${icon('goal', opts.icons)} ${esc(scorer({ ...x, as: null }, opts))}`}\n${league}`;
+  return x.off ? `<s>${text}</s>\n${type === 'red' ? '↩️' : x.why === 'var' ? icon('no_goal', opts.icons) : '❌'} ${type === 'red' ? 'Red card cancelled' : x.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
 }
 
 // The live scores board. games: rows of matches, clocks: current minute by match ID.

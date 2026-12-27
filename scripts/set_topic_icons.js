@@ -11,6 +11,10 @@ const { leagues } = require('../config/topics.json');
   const from = await probe();
   const mainEmoji = { 'uefa.champions': '🏆', 'uefa.europa': '⭐', international: '🎖' };
   for (const [league, t] of Object.entries(leagues)) for (const [kind, emoji] of [['main', mainEmoji[league] || '⚽'], ['live', '🎙']]) {
+    if (t[kind]) {
+      console.log(league, kind, emoji, 'exists (skipped icon change)');
+      continue;
+    }
     const icon = id(emoji);
     const r = icon ? await tg('GENERAL', 'editForumTopic', { chat_id, message_thread_id: t[kind], icon_custom_emoji_id: icon }) : { description: 'icon not allowed' };
     console.log(league, kind, emoji, r.ok || r.description);

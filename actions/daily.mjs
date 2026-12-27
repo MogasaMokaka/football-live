@@ -121,7 +121,7 @@ for (const tg of TOPIC_GROUPS) add('A1', `A1:${tg.key}:${today}`, tg.bot, tg.top
   const list = (await groupGames(tg.slugs, today)).filter((g) => !finished(g));
   if (!list.length || started(list)) return null;
   const last = Object.fromEntries(await Promise.all(list.slice(0, 12).map(async (g) => [g.id, await lastMeeting(g).catch(() => null)])));
-  return fixtures(tg.key, today, list, last, { badges: env.CLUB_BADGES === 'true' });
+  return fixtures(tg.key, today, list, last, { badges: env.CLUB_BADGES === 'true', icons: env.ANIMATED_EMOJI === 'true' });
 });
 add('A2', `A2:${today}`, 'general', null, async () => {
   if (hour < 8) return null;
@@ -140,14 +140,14 @@ for (const day of hour < 14 ? [yesterday, today] : [today]) {
       const nr = await nextRoundFor(slug, day, list.filter((g) => g.league === slug)).catch(() => null);
       if (nr) nextRounds[slug] = nr;
     }
-    const html = nightResults(tg.key, day, list, table, nextRounds, { badges: env.CLUB_BADGES === 'true' });
+    const html = nightResults(tg.key, day, list, table, nextRounds, { badges: env.CLUB_BADGES === 'true', icons: env.ANIMATED_EMOJI === 'true' });
     return { html, cupCheck: cups.length ? { league: tg.key, games: list, cups } : null };
   });
   // 00:30 belongs to the match day before, which lasts until 07:00 (EDT) or 08:00 (EST) in EAT.
   const late = day === yesterday || (hour >= 0.5 && eatDate !== today);
   add('A4', `A4:${day}`, 'general', null, async () => {
     const list = await all(day);
-    return anyPlayed(list) && (late || await settled(list)) ? { html: dayResults(day, list, { badges: env.CLUB_BADGES === 'true' }), open: !list.every(finished) } : null;
+    return anyPlayed(list) && (late || await settled(list)) ? { html: dayResults(day, list, { badges: env.CLUB_BADGES === 'true', icons: env.ANIMATED_EMOJI === 'true' }), open: !list.every(finished) } : null;
   });
 }
 if (dar.getUTCDay() === 1 && hour >= 9 || only?.includes('A5')) add('A5', `A5:${today}`, 'general', null, async () => {

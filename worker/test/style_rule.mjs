@@ -9,7 +9,7 @@ export function lines(text) {
   if (!rich) return text.split('\n').map(plain).filter(Boolean);
   return text.replace(/<table[\s\S]*?<\/table>/g, '\n').split(/<\/?(?:h[1-6]|p|ul|ol|li|details|summary|blockquote)\b[^>]*>|\n/).map(plain).filter(Boolean);
 }
-const FACT = /🕒|🏟️|📍|🅰️|🔁|🥇|🏆|🇪🇺|⏱|🟥|🟢 KICK-OFF|🗓|🏁/gu; // signs that each start a fact of their own
+const FACT = /🕒|🏟️|📍|👟|🅰️|🔁|🥇|🏆|🇪🇺|⏱|🟥|🟢 KICK-OFF|🗓|🏁/gu; // signs that each start a fact of their own
 const EXTRA = /\(([^()]*)\)/g;
 export function styleProblems(text) {
   const bad = [];
