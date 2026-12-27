@@ -138,7 +138,7 @@ await test('goal message: team, bold score, scorer, assist line added by edit', 
   const first = "<b>⚽ GOAL! Athletic</b>\nAthletic <b>1</b>–0 Real Madrid\n51' Aymeric Laporte";
   assert.equal(dry(r, 'goal')[0].text, first);
   assert.equal(dry(r, 'goal_edit')[0].text, first + ' (header)\n🅰️ Álex Berenguer');
-  assert.equal(dry(r, 'kickoff')[0].text, '🟢 KICK-OFF: Athletic vs Real Madrid\n📍 San Mamés');
+  assert.equal(dry(r, 'kickoff')[0].text, '🟢 KICK-OFF: Athletic vs Real Madrid\n🏟️ San Mamés');
 });
 await test('idle league: says when it is next needed, and is needed again in time for the line-ups', async () => {
   const env = { DB: fakeD1(), DRY_RUN: 'true', TG_GROUP_ID: 'GROUP', TG_OWNER_CHAT_ID: 'OWNER' };

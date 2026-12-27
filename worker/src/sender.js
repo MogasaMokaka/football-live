@@ -25,10 +25,10 @@ const EDIT_LIFE = 86400;
 const BIG_PER_HOUR = [6, 5, 4];        // big moments in General, by importance: the last places are for the biggest
 
 const botName = (league) => `The ${LEAGUE_NAMES[league] || 'General'} bot`;
-// One line about a message, for the owner.
+// One line about a message, for the owner. Strips <tg-emoji> badge fallbacks so ▫️ never appears in private reports.
 const label = (x) => {
-  const [first, ...more] = x.text.split('\n').slice(0, 3).filter((l) => !l.startsWith('📍')), text = /<h3>(.*?)<\/h3>/.exec(x.text)?.[1] || first + (more.length ? ` (${more.join(', ').replace(/[()]/g, '')})` : '');
-  return text.replace(/<[^>]+>|⏪ /g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const [first, ...more] = x.text.replace(/ ?<tg-emoji\b[^>]*>▫️<\/tg-emoji> ?/g, ' ').split('\n').slice(0, 3).filter((l) => !l.startsWith('🏟️') && !l.startsWith('📍')), text = /<h3>(.*?)<\/h3>/.exec(x.text.replace(/ ?<tg-emoji\b[^>]*>▫️<\/tg-emoji> ?/g, ' '))?.[1] || first + (more.length ? ` (${more.join(', ').replace(/[()]/g, '')})` : '');
+  return text.replace(/<[^>]+>|⏪ /g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/ {2,}/g, ' ').trim();
 };
 // The main and the Live copy of one event are one line; key moments are only counted.
 const listed = (left) => { const km = left.filter((x) => x === 'km').length; return [...new Set(left.filter((x) => x !== 'km')), ...(km ? [`${km} key-moment message(s)`] : [])].map((x) => `\n• ${x}`).join(''); };

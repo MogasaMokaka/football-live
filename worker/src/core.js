@@ -114,7 +114,7 @@ export async function runLeague(rawEnv, league, now, calls, since = 0) {
         out.espn = now; out.board = now;
         for (const m of playing) {
           const ev = board.get(m.event_id);
-          if (ev) opsOf.set(m, applyBoard(m, ev, now, since ? now - since : 0));
+          if (ev) opsOf.set(m, applyBoard(m, ev, now, since ? now - since : 0, { badges: rawEnv.CLUB_BADGES === 'true' }));
         }
       } catch (e) { problem = e; }
       await logFails(env, league, null, fails, now);
@@ -182,10 +182,10 @@ export async function runSummary(rawEnv, eventId, now) {
     let s;
     try { s = await fetchSummary(m.league, eventId, m.status === 'pre', fails, waiting); } catch (e) {
       // No details: the Live copies of goals and red cards go out without them.
-      if (waiting) queued = await commit(env, m, before, releaseLive(m, now), now);
+      if (waiting) queued = await commit(env, m, before, releaseLive(m, now, 0, { badges: rawEnv.CLUB_BADGES === 'true' }), now);
       throw e;
     }
-    const { ops, result } = applySummary(m, s, now);
+    const { ops, result } = applySummary(m, s, now, { badges: rawEnv.CLUB_BADGES === 'true' });
     scored = ops.some((o) => o.kind === 'goal_off');
     queued = await commit(env, m, before, ops, now);
     if (result) await saveResult(env, m, result, now);
@@ -331,7 +331,7 @@ async function newTeam(env, league, r) {
 export async function runBoard(rawEnv, clocks, before, now) {
   const env = meter(rawEnv), day = espnDay(now), key = `board:${day}`;
   const [all, post, paused] = await env.DB.batch([
-    env.DB.prepare('SELECT event_id, league, home, away, home_short, away_short, home_score, away_score, status, clock, kickoff_utc, state FROM matches WHERE kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc, event_id').bind(now - 86400, now + 86400),
+    env.DB.prepare('SELECT event_id, league, home, away, home_id, away_id, home_short, away_short, home_score, away_score, status, clock, kickoff_utc, state FROM matches WHERE kickoff_utc BETWEEN ? AND ? ORDER BY kickoff_utc, event_id').bind(now - 86400, now + 86400),
     env.DB.prepare('SELECT status FROM posted_events WHERE event_key=?').bind(key),
     env.DB.prepare(`SELECT ${PAUSED} AS p`),
   ]);
@@ -339,7 +339,7 @@ export async function runBoard(rawEnv, clocks, before, now) {
   const live = games.some((g) => ['live', 'ht'].includes(g.status));
   const status = post.results[0]?.status, posted = status && !['skipped', 'failed'].includes(status);
   if (!games.length || (!posted && (!live || paused.results[0].p))) return { usage: env.usage, live, hash: before, queued: 0 };
-  const { text, over } = board(games, clocks, now);
+  const { text, over } = board(games, clocks, now, { badges: rawEnv.CLUB_BADGES === 'true' });
   if (text === before) return { usage: env.usage, live, over, hash: text, queued: 0 };
   const ops = [posted ? { kind: 'board_edit', action: 'edit', key: `${key}:e${now}`, target: key, text, topic: 'general' } : { kind: 'board', action: 'post', key, text, topic: 'general' }];
   const queued = await enqueue(env, 'general', ops, now, posted ? [] : [env.DB.prepare("DELETE FROM posted_events WHERE event_key=? AND status IN ('skipped','failed')").bind(key)]);

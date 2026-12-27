@@ -20,6 +20,16 @@ const op = (kind, action, key, text, o = {}) => ({ kind, action, key, text, topi
 const count = (S, t) => S.goals.filter((g) => !g.off && g.t === t).length;
 const tally = (S) => [count(S, 'home'), count(S, 'away')];
 
+// Active formatting options for the current engine call (guarantees old vs new comparisons always match).
+let _fmt = {};
+const renderGoal = (m, g) => F.goal(m, g, _fmt);
+const renderRed = (m, r) => F.red(m, r, _fmt);
+function withFmt(opts, fn) {
+  const prev = _fmt;
+  _fmt = opts || {};
+  try { return fn(); } finally { _fmt = prev; }
+}
+
 // Re-renders a posted item after a change and returns an edit only if its text really differs.
 function editIfChanged(m, item, before, render, key, kind) {
   const after = render(m, item);
@@ -42,11 +52,11 @@ function release(m, S, x) {
   delete item.h;
   if (item.gl || isLate(S, x)) item.lt = 1;
   shown(S, x);
-  const text = kind === 'goal' ? F.goal(m, item) : F.red(m, item), key = kind === 'goal' ? goalKey(m, item) : redKey(m, item);
+  const text = kind === 'goal' ? renderGoal(m, item) : renderRed(m, item), key = kind === 'goal' ? goalKey(m, item) : redKey(m, item);
   return op(kind, 'post', `${key}@live`, (item.lt ? F.LATE : '') + text, { topic: 'live', solo: 1, at: x.at });
 }
 // Without details (ESPN failed): the Live copies go out as they are.
-export const releaseLive = (m, now, age = 0) => heldItems(m.state).filter((x) => now - x.item.h >= age).sort(position).map((x) => release(m, m.state, x));
+export const releaseLive = (m, now, age = 0, opts = {}) => withFmt(opts, () => heldItems(m.state).filter((x) => now - x.item.h >= age).sort(position).map((x) => release(m, m.state, x)));
 
 // Notes for later audits, saved by commit(): when ESPN first showed a goal, in which source.
 function note(m, S, now, source, key, x) {
@@ -61,19 +71,19 @@ const byMinute = (a, b) => F.order(a) - F.order(b) || (a.n || 0) - (b.n || 0);
 // Half-time and full-time wait for the summary, so the last key moments of the half can go out before them.
 function postHalfTime(m, S) {
   delete S.htWait;
-  const text = F.halfTime(m, S);
+  const text = F.halfTime(m, S, _fmt);
   S.htText = hash(text);
   return op('halftime', 'post', `${m.event_id}:ht`, text, { rich: true, at: F.HALF });
 }
 function postFullTime(m, S) {
   delete S.ftWait;
-  const text = F.fullTime(m, S);
+  const text = F.fullTime(m, S, _fmt);
   S.ftText = hash(text);
   return op('fulltime', 'post', `${m.event_id}:ft`, text, { rich: true, at: 1e6 });
 }
 
 function ruleOut(m, S, g, why, now) {
-  const before = F.goal(m, g);
+  const before = renderGoal(m, g);
   g.off = 1; g.why = why; g.offAt = now; g.o = tally(S);
   m.home_score = Math.min(m.home_score, g.o[0]); m.away_score = Math.min(m.away_score, g.o[1]);
   if (g.q) return [];
@@ -83,7 +93,7 @@ function ruleOut(m, S, g, why, now) {
     k.e = (k.e || 0) + 1;
     return op('moments_edit', 'edit', `${k.k}:e${k.e}`, F.momentsHeader(m, ['home', 'away'].map((t) => left.filter((x) => x.t === t).length)), { target: k.k, topic: 'live', at: F.order(g) });
   });
-  return [...wrong, op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal')];
+  return [...wrong, op('goal_off', 'reply', `${goalKey(m, g)}:off`, F.goalOff(m, g), { target: goalKey(m, g), at: F.order(g) }), ...editIfChanged(m, g, before, renderGoal, goalKey(m, g), 'goal')];
 }
 
 // Big moments go to the General topic, at most one per match and type. Each is drawn again whenever the goal or card
@@ -146,7 +156,10 @@ function bigMoments(m, S) {
 const PHASES = { pre: 0, live: 1, ht: 1, ft: 3 };
 // gap: seconds since the last good board of a match that was already being followed (0: unknown). What happened in a gap
 // is posted once, in order and with the late sign, however old it is.
-export function applyBoard(m, ev, now, gap = 0) {
+export function applyBoard(m, ev, now, gap = 0, opts = {}) {
+  return withFmt(opts, () => _applyBoard(m, ev, now, gap));
+}
+function _applyBoard(m, ev, now, gap = 0) {
   const S = m.state, missed = gap >= GAP, quietAfter = QUIET_AFTER + (missed ? gap : 0);
   const ops = [];
   m.clock = ev.display;
@@ -172,7 +185,7 @@ export function applyBoard(m, ev, now, gap = 0) {
   const late = ev.clock > 600;
 
   if (first && !late && phase === 'live') {
-    ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m), { at: -1 }));
+    ops.push(op('kickoff', 'post', `${m.event_id}:ko`, F.kickoff(m, _fmt), { at: -1 }));
   }
   if (isEndReg) S.ft90 ??= [ev.homeScore, ev.awayScore];
   if ((isEt || isEtHt) && !S.et) {
@@ -217,11 +230,11 @@ export function applyBoard(m, ev, now, gap = 0) {
     const g = active.find((x) => !usedG.has(x) && x.t === d.t && test(d, x));
     if (!g) continue;
     usedD.add(d); usedG.add(g);
-    const before = F.goal(m, g);
+    const before = renderGoal(m, g);
     if (d.id && d.id !== g.id) { g.id = d.id; g.name = d.name; delete g.as; delete g.how; delete g.k; S.hot = now + HOT; S.due = now; }
     else if (d.id && d.name) g.name = d.name;
     g.v = d.v; g.d = d.d; g.og = d.og; g.pen = d.pen; delete g.miss;
-    ops.push(...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal'));
+    ops.push(...editIfChanged(m, g, before, renderGoal, goalKey(m, g), 'goal'));
   }
   const score = { home: ev.homeScore, away: ev.awayScore };
   const recentOff = (t, d) => S.goals.some((g) => g.off && g.t === t && now - g.offAt < 200 && (!d || (g.id === d.id && Math.abs(g.v - d.v) <= 240)));
@@ -233,7 +246,7 @@ export function applyBoard(m, ev, now, gap = 0) {
     if (ev.clock - d.v > quietAfter) { g.q = 1; return; }
     if (isMissed(d)) g.gl = 1;
     g.h = now;
-    ops.push(op('goal', 'post', goalKey(m, g), lateSign(g) + F.goal(m, g), { at: F.order(g), solo: 1, ...lateOp(g) }));
+    ops.push(op('goal', 'post', goalKey(m, g), lateSign(g) + renderGoal(m, g), { at: F.order(g), solo: 1, ...lateOp(g) }));
     S.hot = now + HOT; S.due = now;
   };
   for (const d of D.filter((x) => !usedD.has(x)).sort(byMinute)) {
@@ -263,11 +276,11 @@ export function applyBoard(m, ev, now, gap = 0) {
   for (const d of R.sort(byMinute)) {
     let r = S.reds.find((x) => !usedR.has(x) && x.t === d.t && (d.id ? x.id === d.id || (!x.id && Math.abs(x.v - d.v) <= 120) : Math.abs(x.v - d.v) <= 120));
     if (r) {
-      const before = F.red(m, r);
+      const before = renderRed(m, r);
       usedR.add(r); delete r.miss;
       if (d.id) { r.id = d.id; r.name = d.name; }
       r.d = d.d; r.v = d.v;
-      ops.push(...editIfChanged(m, r, before, F.red, redKey(m, r), 'red'));
+      ops.push(...editIfChanged(m, r, before, renderRed, redKey(m, r), 'red'));
       continue;
     }
     r = { k: d.id || `x${d.v}`, t: d.t, id: d.id, name: d.name, v: d.v, d: d.d, s: ['home', 'away'].map((t) => S.goals.filter((g) => !g.off && g.t === t && F.order(g) <= F.order(d)).length) };
@@ -275,17 +288,17 @@ export function applyBoard(m, ev, now, gap = 0) {
     if (ev.clock - d.v > quietAfter) { r.q = 1; continue; }
     if (isMissed(d)) r.gl = 1;
     r.h = now;
-    ops.push(op('red', 'post', redKey(m, r), lateSign(r) + F.red(m, r), { at: F.order(r), solo: 1, ...lateOp(r) }));
+    ops.push(op('red', 'post', redKey(m, r), lateSign(r) + renderRed(m, r), { at: F.order(r), solo: 1, ...lateOp(r) }));
     S.hot = now + HOT; S.due = now;
   }
   for (const r of S.reds) {
     if (r.off || usedR.has(r)) continue;
     r.miss ??= now;
     if (now - r.miss < RED_GONE) continue;
-    const before = F.red(m, r);
+    const before = renderRed(m, r);
     r.off = 1;
     if (!r.q) ops.push(op('red_off', 'reply', `${redKey(m, r)}:off`, F.redOff(m, r), { target: redKey(m, r), at: F.order(r) }));
-    ops.push(...editIfChanged(m, r, before, F.red, redKey(m, r), 'red'));
+    ops.push(...editIfChanged(m, r, before, renderRed, redKey(m, r), 'red'));
   }
 
   // --- half-time and full-time
@@ -311,14 +324,14 @@ export function applyBoard(m, ev, now, gap = 0) {
 const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h; };
 function refreshHalfTime(m, S) {
   if (!S.htText) return [];
-  const text = F.halfTime(m, S), h = hash(text);
+  const text = F.halfTime(m, S, _fmt), h = hash(text);
   if (h === S.htText) return [];
   S.htText = h; S.htE = (S.htE || 0) + 1;
   return [op('halftime_edit', 'edit', `${m.event_id}:ht:e${S.htE}`, text, { target: `${m.event_id}:ht`, rich: true, at: F.HALF })];
 }
 function refreshFullTime(m, S) {
   if (!S.ftText) return [];
-  const text = F.fullTime(m, S), h = hash(text);
+  const text = F.fullTime(m, S, _fmt), h = hash(text);
   if (h === S.ftText) return [];
   S.ftText = h; S.ftE = (S.ftE || 0) + 1;
   return [op('fulltime_edit', 'edit', `${m.event_id}:ft:e${S.ftE}`, text, { target: `${m.event_id}:ft`, rich: true, at: 1e6 })];
@@ -393,7 +406,10 @@ function describe(m, p, S) {
 
 const upgradeOf = (p, r) => p.t === r.t && Math.abs(p.v - r.v) <= 300 && (!r.name || !p.people[0] || p.people[0].name === r.name);
 
-export function applySummary(m, s, now) {
+export function applySummary(m, s, now, opts = {}) {
+  return withFmt(opts, () => _applySummary(m, s, now));
+}
+function _applySummary(m, s, now) {
   const S = m.state;
   const ops = [];
   let result = null;
@@ -418,7 +434,7 @@ export function applySummary(m, s, now) {
       if (hit) ops.push(...ruleOut(m, S, g, 'var', now)); else incomplete = true;
       continue;
     }
-    const before = F.goal(m, g);
+    const before = renderGoal(m, g);
     if (e.w) g.w = e.w;
     if (!g.id && e.people[0]) { g.id = e.people[0].id; g.name = e.people[0].name; g.v = e.v; g.d = e.d; g.og = e.type === 'Own Goal' ? 1 : 0; g.pen = /^Penalty/.test(e.type) ? 1 : 0; }
     const as = !g.og && !g.pen ? e.people[1]?.name : null;
@@ -427,18 +443,18 @@ export function applySummary(m, s, now) {
     if (how) g.how = how; else delete g.how;
     g.k ??= now;
     if (!as && !g.og && !g.pen && now - g.k < 55) incomplete = true; // keep looking for a minute in case the assist is late
-    ops.push(...editIfChanged(m, g, before, F.goal, goalKey(m, g), 'goal'));
+    ops.push(...editIfChanged(m, g, before, renderGoal, goalKey(m, g), 'goal'));
   }
   for (const r of S.reds) {
     const e = !r.off && s.events.find((x) => x.type === 'Red Card' && x.t === r.t && (r.id ? x.people[0]?.id === r.id : Math.abs(x.v - r.v) <= 120));
     if (!e) continue;
-    const before = F.red(m, r);
+    const before = renderRed(m, r);
     if (e.w) r.w = e.w;
     if (!r.id && e.people[0]) { r.id = e.people[0].id; r.name = e.people[0].name; }
     if (/^Second yellow card\b/.test(e.text)) r.sy = 1;
     // A VAR upgrade becomes part of the red card message instead of a separate line after it.
     if (s.plays.some((p) => isUpgrade(p) && !S.seen.includes(p.id) && upgradeOf(p, r))) r.var = 1;
-    ops.push(...editIfChanged(m, r, before, F.red, redKey(m, r), 'red'));
+    ops.push(...editIfChanged(m, r, before, renderRed, redKey(m, r), 'red'));
   }
 
   // --- key moments and the held Live copies, in match order
