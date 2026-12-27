@@ -114,7 +114,7 @@ export const notice = (m, what) => `⚠️ ${what}: ${esc(teamName(m, 'home'))} 
 export const momentsHeader = (m, score) => `<b>🎙 ${title(m, ...score)}${aggText(m)}</b>`;
 const LABELS = new Set(ALL_COMPS.map(compLabel).filter(Boolean).map(esc)), isLabel = (line) => LABELS.has(line);
 // A VAR decision for the main topic. x.text gives "🖥 VAR: ...".
-const varIconKey = (txt) => (/\bchecking\b/i.test(txt) ? 'var_check' : /\b(cancel|cancelled|canceled|ruled out|no goal|overturned|no penalty|disallowed)\b/i.test(txt) ? 'var_cancelled' : 'var_decision');
+const varIconKey = (txt) => (/\bchecking\b/i.test(txt) ? 'var_check' : /\b(cancel|cancelled|canceled|ruled out|no goal|overturned|no penalty|no red card|disallowed)\b/i.test(txt) ? 'var_cancelled' : 'var_decision');
 export const varNote = (m, x, score, late, opts = {}) => {
   const raw = x.text(m), sp = gap(m, opts);
   const body = esc(raw).replace(/^🖥/, icon(varIconKey(raw), opts.icons));
@@ -146,22 +146,22 @@ export function big(m, S, type, x, opts = {}) {
   if (type === 'upset') {
     const other = x.t === 'home' ? 'away' : 'home';
     const pen = S.pen && S.pen[0] !== S.pen[1] ? ` (${Math.max(...S.pen)}–${Math.min(...S.pen)} on pens)` : '';
-    return `<b>🔥 Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}${pen}${sp}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} Cup upset! ${name(x.t)} knock out ${name(other)}!</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${aggText(m)}${pen}${sp}\n${league}`;
   }
   if (type === 'shootout') {
     const hi = Math.max(...S.pen), lo = Math.min(...S.pen);
-    return `<b>🔥 Shootout drama! ${name(x.t)} win ${hi}–${lo} on penalties!</b>\n${matchLine()}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} Shootout drama! ${name(x.t)} win ${hi}–${lo} on penalties!</b>\n${matchLine()}\n${league}`;
   }
   if (type === 'leader' || type === 'comeback') {
     const score = [m.home_score, m.away_score], diff = x.t === 'home' ? score[0] - score[1] : score[1] - score[0];
     const what = type === 'leader' ? (diff < 0 ? `Leaders ${name(x.t)} lose!` : `Leaders ${name(x.t)} are held!`)
       : `Comeback! ${name(x.t)} ${diff > 0 ? 'win' : 'draw'} from ${x.down[0]}–${x.down[1]} down`;
-    return `<b>🔥 ${what}</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${sp}\n${league}`;
+    return `<b>${icon('fire', opts.icons)} ${what}</b>\n${sp}Full-time: ${withBadgePair(m.league, m.home_id, m.away_id, title(m), opts.badges, opts.disabledBadges)}${sp}\n${league}`;
   }
   const s = x.s, bold = s.map((n, i) => (x.t === ['home', 'away'][i] && type !== 'red' ? `<b>${n}</b>` : n));
   const head = { late: `Late goal! ${name(x.t)} go ahead`, equaliser: `Late equaliser for ${name(x.t)}!`, hat: `Hat-trick! ${esc(x.name || '')}`, red: `Red card in a big game! ${name(x.t)} down to ten` }[type];
-  const text = `<b>🔥 ${head}</b>\n${matchLine(...bold)}\n${x.d} ${type === 'red' ? `${icon('red', opts.icons)} ${esc(x.name || 'Player to be confirmed')}` : `${icon('goal', opts.icons)} ${esc(scorer({ ...x, as: null }, opts))}`}\n${league}`;
-  return x.off ? `<s>${text}</s>\n${x.why === 'var' ? icon('no_goal', opts.icons) : '❌'} ${type === 'red' ? 'Red card cancelled' : x.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
+  const text = `<b>${icon('fire', opts.icons)} ${head}</b>\n${matchLine(...bold)}\n${x.d} ${type === 'red' ? `${icon('red', opts.icons)} ${esc(x.name || 'Player to be confirmed')}` : `${icon('goal', opts.icons)} ${esc(scorer({ ...x, as: null }, opts))}`}\n${league}`;
+  return x.off ? `<s>${text}</s>\n${type === 'red' ? '↩️' : x.why === 'var' ? icon('no_goal', opts.icons) : '❌'} ${type === 'red' ? 'Red card cancelled' : x.why === 'var' ? 'Ruled out by VAR' : 'Goal removed'}` : text;
 }
 
 // The live scores board. games: rows of matches, clocks: current minute by match ID.

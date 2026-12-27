@@ -142,7 +142,7 @@ export function roundUp(leagues, extras = [], opts = {}) {
   const next = leagues.flatMap((x) => x.next).sort((p, q) => p.g.kickoff - q.g.kickoff);
   return `<h3>🗓 Weekend round-up</h3>${leagues.map((x) => {
     const [a, b] = x.table, gap = a.pts - b.pts;
-    return `<h4>${LEAGUE_NAMES[x.league]}</h4>${ul([`${opts.icons ? icon('winner', true) : '🥇'} ${esc(a.name)}, ${n(a.pts, 'point')} (${gap ? `${gap} ahead of` : 'level with'} ${esc(b.name)})`,
+    return `<h4>${LEAGUE_NAMES[x.league]}</h4>${ul([`${icon('gold_medal', opts.icons)} ${esc(a.name)}, ${n(a.pts, 'point')} (${gap ? `${gap} ahead of` : 'level with'} ${esc(b.name)})`,
       x.scorers && `${icon('goal', opts.icons)} Most goals: ${names(x.scorers)}, ${x.scorers.value}`, x.assists && `${icon('assist', opts.icons)} Most assists: ${names(x.assists)}, ${x.assists.value}`])}`;
   }).join('')}${extraBlock}` + (next.length ? `<h4>🔥 Next big games</h4>${next.map((x) => bigLine(x) + ul([`🕒 ${kickoffDay(x.g.kickoff)}, ${hhmm(x.g.kickoff)}`])).join('')}${ZONE}` : '');
 }

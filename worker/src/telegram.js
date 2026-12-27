@@ -1,8 +1,8 @@
 // The only file that talks to Telegram. Group messages are refused unless DRY_RUN is exactly "false".
 import { BADGE_FALLBACK, enforceBadgeLimit, isClubBadgesOn, MAX_CLUB_BADGES, stripBadges } from './badges.js';
-import { isOwnIconId, isOwnIconsOn, OWN_EMOJI } from './icons.js';
+import { EVENT_ICONS, isAnimatedEmojiOn, isEventIconId } from './icons.js';
 
-export { isClubBadgesOn, isOwnIconsOn as isAnimatedEmojiOn, OWN_EMOJI };
+export { EVENT_ICONS, isAnimatedEmojiOn, isClubBadgesOn };
 const BOT = { 'eng.1': 'TG_TOKEN_EPL', 'esp.1': 'TG_TOKEN_LALIGA', 'ita.1': 'TG_TOKEN_SERIEA', 'ger.1': 'TG_TOKEN_BUNDESLIGA', 'fra.1': 'TG_TOKEN_LIGUE1', general: 'TG_TOKEN_GENERAL' };
 export const isDry = (env) => env.DRY_RUN !== 'false';
 
@@ -11,33 +11,32 @@ export const MAX_TELEGRAM_CUSTOM_EMOJI = 95;
 const TG_EMOJI_TAG_RE = /<tg-emoji emoji-id="(\d+)">([\s\S]*?)<\/tg-emoji>/gi;
 const EMOJI_REFUSED_RE = /custom.?emoji|emoji|document_invalid|sticker|can't parse entities|entity|rich_message/i;
 
-// Reverts ONLY our own event icon <tg-emoji> tags to their normal fallback emojis (leaves badges untouched).
-export function stripOwnIcons(html) {
+// Reverts ONLY event icon <tg-emoji> tags to their normal fallback emojis (leaves club badges untouched).
+export function stripEventIcons(html) {
   if (typeof html !== 'string' || !html.includes('<tg-emoji')) return html;
-  return html.replace(TG_EMOJI_TAG_RE, (full, id, inner) => (isOwnIconId(id) ? inner : full));
+  return html.replace(TG_EMOJI_TAG_RE, (full, id, inner) => (isEventIconId(id) ? inner : full));
 }
 
-// Reverts ALL <tg-emoji> tags: strips club badges completely (no stray ▫️) and reverts own icons to normal emojis.
+// Reverts ALL <tg-emoji> tags: strips club badges completely (no stray ▫️) and reverts event icons to normal emojis.
 export function stripAllCustomEmoji(html) {
   if (typeof html !== 'string' || !html.includes('<tg-emoji')) return html;
   return stripBadges(html).replace(TG_EMOJI_TAG_RE, (_, _id, inner) => (inner === BADGE_FALLBACK ? '' : inner));
 }
 
 // No blind emoji replacement: messages already declare explicit event icons via icon(name, opts.icons).
-// All-or-nothing rule: if total custom emojis (own icons + badges) or length would exceed Telegram's limit,
-// revert ALL event icons in that message to normal emojis (never a mix!).
+// All-or-nothing rule: if total custom emojis (event icons + badges) or length would exceed Telegram's limit,
+// revert ALL event icons in that message to normal emojis (never a mix of animated and normal for the same event).
 function transformHtml(html, env, limit) {
   let out = html;
   if (!isClubBadgesOn(env)) out = stripBadges(out);
-  if (!isOwnIconOnEnv(env)) out = stripOwnIcons(out);
+  if (!isAnimatedEmojiOn(env)) out = stripEventIcons(out);
   const countAll = (s) => (s.match(TG_EMOJI_TAG_RE) || []).length;
   if (countAll(out) > MAX_TELEGRAM_CUSTOM_EMOJI || out.length > limit) {
-    out = stripOwnIcons(out);
+    out = stripEventIcons(out);
   }
   if (isClubBadgesOn(env)) out = enforceBadgeLimit(out, MAX_CLUB_BADGES, limit);
   return out;
 }
-const isOwnIconOnEnv = (env) => env?.ANIMATED_EMOJI === 'true';
 
 // Applies club badge + own icon switches only to message HTML (never button labels, polls, or tables).
 function withCustomEmoji(method, body, env) {
