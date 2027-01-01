@@ -33,7 +33,7 @@ Members read live updates in the group and can also message the General bot priv
 - **Fix & report:** If something else is found broken, fix it and list every change in plain words.
 
 ## What's Live Right Now (25 Dec 2026)
-- **FROZEN: no changes until reviewed after 31 Dec 2026, except emergency fixes.**
+- **FROZEN from 1 Jan 2027 until the March 2027 review. Emergency fixes only. F1: pre-season check around 15 Feb 2027, before testing on 24 Feb.**
 - Live Worker (`DRY_RUN="false"`, version `ff4a1642-8119-4956-aabe-7b2742956ece`, deployed 25 Dec 2026) covering all 23 competitions, mirrored topics, recovery/outage handling, break mode, `GET /results` feed, daily polls, public private-chat commands, Monday private weekly summary, backup heartbeat alerts, and PR #4/#5 fixes (live penalties/ET/upsets, health report D1 limit, rate-limit write safety, retention pruning, DST/recovery/table guards).
 - D1 migration `0009_indexes_retention.sql` applied on `football_live` (`idx_posted_events_posted_at`, `idx_sent_log_league_id`).
 - GitHub Actions (`actions/daily.mjs`, `actions/fixtures.mjs`, `actions/heartbeat.mjs`) now call the Cloudflare D1 REST API directly with bound parameters via `actions/d1.mjs` (PR #6, no `wrangler` or `npm ci` at runtime).
@@ -59,8 +59,12 @@ Members read live updates in the group and can also message the General bot priv
 
 ## Freeze notice (2026-12-25)
 
-All audit fixes done on 2026-12-25. FROZEN: no changes until reviewed after 31 Dec 2026, except emergency fixes.
+All audit fixes done on 2026-12-25.
 
 - Merged PRs: #4 (`6474e2f`), #5 (`24f6f2c`).
 - Pending manual Cloudflare step (no `CLOUDFLARE_API_TOKEN` in remote VM): apply `worker/migrations/0009_indexes_retention.sql` and run `cd worker && npm run deploy` inside a safe window (now until 26 Dec 14:15 EAT, or 27 Dec 01:30–15:45 EAT, or 28 Dec 00:30 – 29 Dec 21:15 EAT).
 - Deferred follow-up: replacing `wrangler d1 execute --command` in `actions/` with Cloudflare D1 REST API + bound params.
+
+## Freeze notice (2027-01-01)
+
+FROZEN from 1 Jan 2027 until the March 2027 review. Emergency fixes only. F1: pre-season check around 15 Feb 2027, before testing on 24 Feb.
