@@ -1,7 +1,7 @@
 // Tests for Phase 3 & 4 fixes: recovery budget, HT parsing, empty standings, retention pruning, unknown pin drop, DST math, shared idle sleep.
 import assert from 'node:assert/strict';
 import { fakeD1 } from './replay.mjs';
-import { search } from '../src/recover.js';
+import { LOW, search } from '../src/recover.js';
 import { parseSummary } from '../src/espn.js';
 import { parseTable } from '../src/table.js';
 import { pruneOldRows } from '../src/ops.js';
@@ -30,6 +30,16 @@ await test('recover.search returns more instead of unclear when budget runs out 
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+await test('recover.LOW finds a start number after a break of more than 3 days (26 December 2026)', async () => {
+  const db = fakeD1(), t = 1798261223;
+  db.raw.exec(`INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES ('A3:ita.1:20261222', 'ita.1', 3861, ${t - 79 * 3600}), ('A1:eng.1:20261226', 'eng.1', NULL, ${t})`);
+  const low = async () => (await db.prepare(LOW).bind(t).first()).id;
+  assert.equal(await low(), 3861);
+  // A newer message still wins; one of the last seconds does not count, its number may come after the lost message.
+  db.raw.exec(`INSERT INTO posted_events (event_key, league, kind, status, telegram_message_id, posted_at, sent_at) VALUES ('a', 'eng.1', 'goal', 'sent', 3870, ${t - 600}, ${t - 600}), ('b', 'eng.1', 'goal', 'sent', 3880, ${t - 5}, ${t - 5})`);
+  assert.equal(await low(), 3870);
 });
 
 await test('espn.parseSummary treats empty string and dash HT scores as null', () => {

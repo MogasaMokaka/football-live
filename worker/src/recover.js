@@ -42,7 +42,9 @@ export async function search(env, who, { low, known, absent = [], budget = 5 }) 
 // The numbers the search needs. from: when the lost message was first tried.
 // Every message claimed more than 30 seconds earlier had its number before that (a call takes 25 seconds at most).
 const ALL = "league IN ('eng.1','esp.1','ita.1','ger.1','fra.1','general')";
-export const LOW = `SELECT max(id) AS id FROM (SELECT max(telegram_message_id) AS id FROM posted_events WHERE ${ALL} AND sent_at BETWEEN ?1-259200 AND ?1-30
-  UNION ALL SELECT max(message_id) FROM daily_posts WHERE posted_at BETWEEN ?1-259200 AND ?1-900)`;
+// The start is the newest message before that, up to 90 days back (as long as messages are kept): in a break nothing is posted
+// for days, and without a start number the search can only end as "unclear" (26 December 2026).
+export const LOW = `SELECT max(id) AS id FROM (SELECT max(telegram_message_id) AS id FROM posted_events WHERE ${ALL} AND sent_at BETWEEN ?1-7776000 AND ?1-30
+  UNION ALL SELECT max(message_id) FROM daily_posts WHERE posted_at BETWEEN ?1-7776000 AND ?1-900)`;
 export const KNOWN = `SELECT telegram_message_id AS id FROM posted_events WHERE ${ALL} AND sent_at>=?1-60 AND telegram_message_id IS NOT NULL
   UNION SELECT message_id FROM daily_posts WHERE posted_at>=?1-1800 AND message_id IS NOT NULL`;
