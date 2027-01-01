@@ -5,7 +5,7 @@
 // facts with " | ", " · " or " — ", and never separate them with <br> in a rich message. test/style.mjs checks every type.
 import { knownCode, newCode } from './codes.js';
 import { ALL_COMPS, compLabel, compName, compOf, generalName } from './competitions.js';
-import { badgePair, withBadgePair, withFlag } from './badges.js';
+import { badgePair, badgeScore, withBadgePair, withFlag } from './badges.js';
 import { icon } from './icons.js';
 export const LEAGUE_NAMES = { 'eng.1': 'Premier League', 'esp.1': 'La Liga', 'ita.1': 'Serie A', 'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1' };
 const MAX_PLAIN = 900; // above this, team names become short codes
@@ -171,10 +171,8 @@ export const hhmm = (sec) => DAR.format(new Date(sec * 1000));
 export function board(games, clocks, now, opts = {}) {
   const over = games.every((g) => ['ft', 'done', 'off'].includes(g.status));
   const useCodes = (g) => opts.badges && !!badgePair(g.league, g.home_id, g.away_id, opts.disabledBadges);
-  const label = (g, h, a) => {
-    const inner = useCodes(g) ? `${esc(tableCode(g, 'home'))} ${h}–${a} ${esc(tableCode(g, 'away'))}` : title(g, h, a);
-    return withBadgePair(g.league, g.home_id, g.away_id, inner, opts.badges, opts.disabledBadges);
-  };
+  const label = (g, h, a) => (useCodes(g)
+    ? badgeScore(g.league, g.home_id, g.away_id, esc(tableCode(g, 'home')), `${h}–${a}`, esc(tableCode(g, 'away')), opts.badges, opts.disabledBadges) : title(g, h, a));
   const line = (g) => {
     if (g.status === 'pre') return `${hhmm(g.kickoff_utc)} ${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}`;
     if (g.status === 'off') return `${esc(teamName(g, 'home'))} v ${esc(teamName(g, 'away'))}: not played`;

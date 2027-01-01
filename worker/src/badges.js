@@ -9,7 +9,10 @@ export const BADGE_FALLBACK = '▫️'; // Neutral fallback tested accepted by T
 export const MAX_CLUB_BADGES = 40; // Separate from the 5 animated emojis limit
 export const isClubBadgesOn = (env) => env?.CLUB_BADGES === 'true';
 
-const BADGE_RE = new RegExp(` ?<tg-emoji emoji-id="\\d+">${BADGE_FALLBACK}<\\/tg-emoji> ?`, 'g');
+// An en space: wider than a normal space, and Telegram never collapses it in rich messages.
+export const GAP = '\u2002';
+const BADGE_RE = new RegExp(`[ ${GAP}]?<tg-emoji emoji-id="\\d+">${BADGE_FALLBACK}<\\/tg-emoji>[ ${GAP}]?`, 'g');
+const withoutBadge = (m) => (/^[ \u2002]/.test(m) && /[ \u2002]$/.test(m) ? ' ' : '');
 // Global index: ESPN uses the same team ID across domestic leagues, cups, and UEFA competitions.
 const BY_ESPN_ID = new Map();
 for (const section of Object.values(CLUB_BADGES)) {
@@ -46,10 +49,17 @@ export function withBadgePair(league, homeId, awayId, inner, on = false, disable
   return `${badgeTag(pair[0])} ${inner} ${badgeTag(pair[1])}`;
 }
 
+// A result line with clear gaps between badge, team, score, team and badge: "<badge>  COV  1–3  BRE  <badge>".
+// Without badges (off, or a club has none) it is the normal "COV 1–3 BRE".
+export function badgeScore(league, homeId, awayId, home, score, away, on = false, disabledIds = null) {
+  const pair = on ? badgePair(league, homeId, awayId, disabledIds) : null;
+  return pair ? [badgeTag(pair[0]), home, score, away, badgeTag(pair[1])].join(GAP) : `${home} ${score} ${away}`;
+}
+
 // Removes all club badge <tg-emoji> tags and any single adjacent space they added, leaving zero stray symbols.
 export function stripBadges(html) {
   if (typeof html !== 'string' || !html.includes(BADGE_FALLBACK)) return html;
-  return html.replace(BADGE_RE, (m) => (m.startsWith(' ') && m.endsWith(' ') ? ' ' : ''));
+  return html.replace(BADGE_RE, withoutBadge);
 }
 
 export const isBadgeEmojiId = (id) => ALL_BADGE_IDS.has(String(id));
@@ -66,24 +76,7 @@ export function enforceBadgeLimit(html, max = MAX_CLUB_BADGES, limit = 4096) {
   // Determine how many whole pairs (2 badges each) fit within both maxEven and limit.
   const pairCount = Math.floor(matches.length / 2);
   let keepPairs = Math.min(pairCount, maxEven / 2);
-  const buildWithPairs = (pairs) => {
-    const keepCount = pairs * 2;
-    const out = [];
-    let last = 0;
-    for (let i = 0; i < matches.length; i++) {
-      const m = matches[i];
-      const chunk = html.slice(last, m.index);
-      if (i < keepCount) {
-        out.push(chunk, m[0]);
-      } else {
-        const trimmed = chunk.endsWith(' ') && html[m.index + m[0].length] !== ' ' ? chunk.slice(0, -1) : chunk;
-        out.push(trimmed);
-      }
-      last = m.index + m[0].length;
-    }
-    out.push(html.slice(last));
-    return out.join('').replace(/ {2,}/g, ' ');
-  };
+  const buildWithPairs = (pairs) => { let i = 0; return html.replace(BADGE_RE, (m) => (i++ < pairs * 2 ? m : withoutBadge(m))); };
   let result = buildWithPairs(keepPairs);
   while (keepPairs > 0 && result.length > limit) {
     keepPairs--;
