@@ -21,13 +21,14 @@ import {
   CLUB_BADGES,
   countryFlag,
   enforceBadgeLimit,
+  GAP,
   MAX_CLUB_BADGES,
   stripBadges,
   withFlag,
 } from '../src/badges.js';
 import { applyBoard, fresh } from '../src/engine.js';
 import { big, board, etStart, fullTime, goal, goalOff, halfTime, kickoff, penKick, red, scorer, varNote } from '../src/format.js';
-import { dayResults, fixtures, nightResults, pollResultText, roundUp } from '../../actions/posts.mjs';
+import { dayResults, fixtures, nightResults, pollResultText, roundUp, stripTable } from '../../actions/posts.mjs';
 
 const teamCodes = JSON.parse(fs.readFileSync(new URL('../../config/team_codes.json', import.meta.url), 'utf8'));
 
@@ -174,6 +175,49 @@ await test('engine.js + enforceBadgeLimit paired trim + strip helpers + checkBad
   assert.ok(nightResults('eng.1', '20261227', [g], [], {}, { badges: true, icons: true }).includes(`(${icon('assist', true)} Ødegaard)`));
   assert.ok(dayResults('20261227', [g], { badges: true }).includes(BADGE_FALLBACK));
   assert.ok(halfTime({ ...m, state: {} }, { ht: [1, 0], goals: [{ t: 'home', d: "10'", p: 1, name: 'Saka', as: 'Ødegaard' }], reds: [] }, { badges: true, icons: true }).includes(`(${icon('assist', true)} Ødegaard)`));
+});
+
+await test('custom emojis refused or dropped: the fallback is unchanged and the reason is logged without secrets', async () => {
+  const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_TOKEN_GENERAL: '1234567:SECRETSECRETSECRETSECRET' };
+  const body = { chat_id: 'G', message_id: 5, rich_message: { html: `<p><tg-emoji emoji-id="${badgeId('359')}">${BADGE_FALLBACK}</tg-emoji> Arsenal</p>` } };
+  const logs = [], error = console.error, realFetch = globalThis.fetch;
+  console.error = (x) => logs.push(x);
+  try {
+    for (const first of [{ ok: false, error_code: 400, description: 'Bad Request: DOCUMENT_INVALID' }, { ok: true, result: { message_id: 5 } }]) {
+      const seen = [];
+      globalThis.fetch = async (_u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify(seen.length === 1 ? first : { ok: true, result: { message_id: 5 } })); };
+      assert.equal((await call(env, 'general', 'editMessageText', body)).ok, true);
+      assert.deepEqual(seen.map((x) => x.rich_message.html.includes('<tg-emoji')), [true, false]);
+    }
+  } finally { console.error = error; globalThis.fetch = realFetch; }
+  assert.equal(logs.length, 2);
+  assert.ok(logs[0].includes('DOCUMENT_INVALID') && logs[1].includes('editMessageText') && !logs.join().includes('SECRET'));
+});
+
+await test('score lists: wide gaps around badge, code and score, one match per line, blank line between competitions', async () => {
+  const [ARS, CHE] = ['359', '363'].map((id) => `<tg-emoji emoji-id="${badgeId(id)}">${BADGE_FALLBACK}</tg-emoji>`);
+  const row = { league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 2, away_score: 1, status: 'live', clock: "30'", state: {} };
+  const games = [{ ...row, event_id: '1' }, { ...row, event_id: '2' }, { ...row, event_id: '3', league: 'eng.fa' }];
+  const wide = `${ARS}${GAP}ARS${GAP}2–1${GAP}CHE${GAP}${CHE}`;
+  const text = board(games, {}, 1800000000, { badges: true }).text;
+  assert.ok(text.includes(`\n\n${wide} (30')\n${wide} (30')\n\n<b>`));
+  assert.ok(!text.includes('  '));
+  // Fallback and trimming leave no badge and no stray gap at either end of a line.
+  for (const plain of [stripBadges(text), stripAllCustomEmoji(text), enforceBadgeLimit(text, 0)]) {
+    assert.ok(!plain.includes(BADGE_FALLBACK) && plain.includes(`\nARS${GAP}2–1${GAP}CHE (30')\n`));
+  }
+  const trimmed = enforceBadgeLimit(text, 2).split('\n').filter((l) => l.includes('ARS'));
+  assert.deepEqual(trimmed.map((l) => l.split('<tg-emoji').length - 1), [2, 0, 0]);
+  // No verified badge (or badges off): names and normal spaces as before.
+  assert.ok(board([{ ...games[0], home_id: '999999' }], {}, 1800000000, { badges: true }).text.includes("Arsenal 2–1 Chelsea (30')"));
+  assert.ok(!board(games, {}, 1800000000, {}).text.includes(GAP));
+  const g = { id: '1', league: 'eng.1', homeId: '359', awayId: '363', homeShort: 'Arsenal', awayShort: 'Chelsea', homeScore: 2, awayScore: 1, state: 'post', name: 'STATUS_FINAL', kickoff: 1800000000, details: [] };
+  const cup = { ...g, id: '2', league: 'eng.fa' }, item = `<li>${ARS}${GAP}Arsenal${GAP}<b>2–1</b>${GAP}Chelsea${GAP}${CHE}</li>`;
+  for (const html of [dayResults('20261227', [g, cup], { badges: true }), nightResults('eng.1', '20261227', [g, cup], null, {}, { badges: true })]) {
+    assert.equal(html.split(item).length - 1, 2);
+    assert.equal(html.split('<p>\u200b</p><h4>').length - 1, 1);
+  }
+  assert.ok(stripTable(`<h4>📊 Table</h4>rows<p>\u200b</p><h4>Cup</h4>`) === '<p>\u200b</p><h4>Cup</h4>');
 });
 
 console.log(`${passed} Telegram animated icon & badge tests passed`);
