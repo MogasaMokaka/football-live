@@ -100,16 +100,18 @@ async function sendOnce(env, who, method, body) {
 
 const READ_ONLY_METHODS = new Set(['getCustomEmojiStickers', 'getStickerSet', 'getMe']);
 
-// Checks if Telegram silently dropped custom emoji (e.g. Premium ended), leaving neutral fallback ▫️ in the reply.
+// Checks if Telegram silently dropped custom emoji: it leaves the neutral ▫️ or puts in a plain emoji such as 🇬🇧.
+// An answer without the message's content says nothing about the badges, so they stay.
 function badgesWereDropped(method, sendBody, result) {
   if (!result) return false;
   if ((method === 'sendMessage' || method === 'editMessageText') && typeof sendBody.text === 'string' && sendBody.text.includes(BADGE_FALLBACK)) {
+    if (typeof result.text !== 'string') return false;
     const kept = (result.entities || []).filter((e) => e.type === 'custom_emoji').length;
     const expected = (sendBody.text.match(new RegExp(`<tg-emoji emoji-id="\\d+">${BADGE_FALLBACK}<\\/tg-emoji>`, 'g')) || []).length;
     return expected > 0 && kept < expected;
   }
   if ((method === 'sendRichMessage' || method === 'editMessageText') && typeof sendBody.rich_message?.html === 'string' && sendBody.rich_message.html.includes(BADGE_FALLBACK)) {
-    return !JSON.stringify(result.rich_message || {}).includes('custom_emoji');
+    return !!result.rich_message && !JSON.stringify(result.rich_message).includes('custom_emoji');
   }
   return false;
 }
@@ -128,21 +130,17 @@ export async function call(env, who, method, body = {}) {
     return sendOnce(env, who, method, fallbackBody);
   }
   // If Telegram silently dropped custom emoji (e.g. Premium ended), edit that message once to remove ▫️,
-  // auto-disable custom emojis in D1 (if available), and send one private alert to the owner.
+  // and send one private alert to the owner. Nothing is switched off: the next message tries its badges again.
   if (r.ok && changed && r.id && badgesWereDropped(method, sendBody, r.result)) {
     console.error(`custom emojis missing in the answer to ${method} (bot ${who}, answer has: ${Object.keys(r.result).join(', ')}), cleaned up`);
     const clean = { ...fallbackBody, message_id: r.id };
     delete clean.reply_parameters;
     delete clean.message_thread_id;
     await sendOnce(env, who, 'editMessageText', clean).catch(() => {});
-    if (env.DB) {
-      const now = Math.floor(Date.now() / 1000);
-      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('emoji_auto_off', ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(String(now)).run().catch(() => {});
-    }
     if (env.TG_OWNER_CHAT_ID && env.TG_TOKEN_GENERAL) {
       await sendOnce(env, 'general', 'sendMessage', {
         chat_id: env.TG_OWNER_CHAT_ID,
-        text: '⚠️ Telegram dropped custom emojis (Premium may have ended). Badges and animated emojis were turned off automatically; they will be retried tomorrow.',
+        text: '⚠️ Telegram did not keep the club badges in one message. That message was cleaned up and shows its text without badges. New messages still get badges. If this comes back for every message, check Telegram Premium.',
         link_preview_options: { is_disabled: true },
       }).catch(() => {});
     }

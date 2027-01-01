@@ -183,12 +183,18 @@ await test('custom emojis refused or dropped: the fallback is unchanged and the 
   const logs = [], error = console.error, realFetch = globalThis.fetch;
   console.error = (x) => logs.push(x);
   try {
-    for (const first of [{ ok: false, error_code: 400, description: 'Bad Request: DOCUMENT_INVALID' }, { ok: true, result: { message_id: 5 } }]) {
+    for (const first of [{ ok: false, error_code: 400, description: 'Bad Request: DOCUMENT_INVALID' }, { ok: true, result: { message_id: 5, rich_message: { blocks: [{ type: 'paragraph', text: ['🇬🇧', ' Arsenal'] }] } } }]) {
       const seen = [];
       globalThis.fetch = async (_u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify(seen.length === 1 ? first : { ok: true, result: { message_id: 5 } })); };
       assert.equal((await call(env, 'general', 'editMessageText', body)).ok, true);
       assert.deepEqual(seen.map((x) => x.rich_message.html.includes('<tg-emoji')), [true, false]);
     }
+    // An answer without the content is no proof of a loss: the badges stay and nothing more is sent.
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ ok: true, result: { message_id: 5 } })); };
+    await call(env, 'general', 'editMessageText', body);
+    await call(env, 'general', 'editMessageText', { chat_id: 'G', message_id: 5, parse_mode: 'HTML', text: body.rich_message.html.replace(/<\/?p>/g, '') });
+    assert.equal(calls, 2);
   } finally { console.error = error; globalThis.fetch = realFetch; }
   assert.equal(logs.length, 2);
   assert.ok(logs[0].includes('DOCUMENT_INVALID') && logs[1].includes('editMessageText') && !logs.join().includes('SECRET'));

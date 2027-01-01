@@ -5,7 +5,7 @@ import { ALL_COMPS, COMPETITIONS, compName, compOf, isCup, LEAGUES, TABLE_COMPS 
 import { espnDay, isNationalATeam, parseBoard } from '../worker/src/espn.js';
 import { KNOWN, LOW, search } from '../worker/src/recover.js';
 import { parseTable } from '../worker/src/table.js';
-import { call, tellOwner } from '../worker/src/telegram.js';
+import { call, stripAllCustomEmoji, tellOwner } from '../worker/src/telegram.js';
 import { chunk, createD1, inPlaceholders } from './d1.mjs';
 import { bigGame, checkCupNightPost, dayResults, finished, fixtures, nightResults, overview, pollPayload, pollResultText, roundUp, stripTable } from './posts.mjs';
 
@@ -220,7 +220,7 @@ async function settle() {
         await db.query('UPDATE daily_posts SET message_id = ? WHERE post_key = ?', [Number(r.id), x.post_key]);
         if (/still playing/.test(x.text)) {
           await db.query('INSERT INTO daily_posts (post_key, bot, message_id, posted_at) VALUES (?, ?, NULL, ?) ON CONFLICT (post_key) DO NOTHING', [`${x.post_key}:open`, x.bot, now]);
-        }
+        } else { await db.query('DELETE FROM daily_posts WHERE post_key = ?', [`${x.post_key}:open`]); known.done.delete(`${x.post_key}:open`); }
         console.log(`${x.post_key}: had arrived after all`);
       } else if (r.result === 'down') throw new Error('Telegram does not answer, so it is unknown whether this post arrived; the next run looks again');
       else { await db.query('UPDATE daily_posts SET message_id = 0 WHERE post_key = ?', [x.post_key]); throw new Error('it cannot be found out whether this post arrived, so it is not sent again'); }
@@ -229,8 +229,16 @@ async function settle() {
 }
 
 const toOwner = !!prefix;
-async function send(p, html, label) {
-  const body = { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, ...bodyOf(html) };
+// Takes an unfinished post out of the chat. true: it is gone. false: Telegram refuses for good. No clear answer: the next run tries again.
+async function takeDown(id) {
+  const r = await call(env, 'general', 'deleteMessage', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: id });
+  if (r.ok || /message to delete not found/i.test(r.error || '')) return true;
+  if (r.retry || r.unknown) throw new Error(`${r.error} (the unfinished post could not be replaced yet: the next run tries again)`);
+  console.error(`the unfinished post cannot be deleted, so it is edited without badges: ${r.error}`);
+  return false;
+}
+async function send(p, html, label, silent = false) {
+  const body = { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, ...bodyOf(html), ...(silent ? { disable_notification: true } : {}) };
   if (!toOwner && p.topic) { body.message_thread_id = known.topics[p.topic]; if (!body.message_thread_id) throw new Error('topic ID missing'); }
   for (let i = 0; ; i++) {
     const r = await call(env, toOwner ? 'general' : p.bot, 'sendRichMessage', body);
@@ -248,20 +256,30 @@ async function keepText(key, html) {
 if (!prefix) await settle();
 for (const p of wanted) {
   const key = prefix + p.key;
+  // An ":open" row: the post went out while a match was still on. It stays until the final version is in the chat.
+  const unfinished = p.type === 'A4' && known.done.has(`${key}:open`);
   try {
+    let made = null;
     if (known.done.has(key)) {
       // Day results posted at 00:30 while a match was still on: corrected once, when everything is over.
-      if (p.type !== 'A4' || !known.done.has(`${key}:open`)) continue;
-      const made = await p.make();
+      const id = known.open.get(key);
+      if (!unfinished || !id) continue;
+      made = await p.make();
       if (!made || made.open) continue;
-      const r = await call(env, 'general', 'editMessageText', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: known.open.get(key), ...bodyOf(made.html) });
-      if (!r.ok) throw new Error(r.error);
-      await db.query('DELETE FROM daily_posts WHERE post_key = ?', [`${key}:open`]);
-      await keepText(key, made.html);
-      console.log(`${key}: completed`);
-      continue;
+      // Telegram accepts an edit of this post but turns every badge into a plain emoji (tested 1 January 2027). New messages keep
+      // them, so a post with badges is deleted and its final version is sent below as a new, silent message.
+      if (!made.html.includes('<tg-emoji') || !await takeDown(id)) {
+        const r = await call(env, 'general', 'editMessageText', { chat_id: toOwner ? env.TG_OWNER_CHAT_ID : env.TG_GROUP_ID, message_id: id, ...bodyOf(stripAllCustomEmoji(made.html)) });
+        if (!r.ok) throw new Error(r.error);
+        await db.query('DELETE FROM daily_posts WHERE post_key = ?', [`${key}:open`]);
+        await keepText(key, made.html);
+        console.log(`${key}: completed`);
+        continue;
+      }
+      await db.query('DELETE FROM daily_posts WHERE post_key = ?', [key]);
+      console.log(`${key}: unfinished post deleted, the final one follows`);
     }
-    const made = await p.make();
+    made ??= await p.make();
     if (!made) continue;
     if (made.poll) {
       const metaJson = JSON.stringify(made.meta);
@@ -292,12 +310,12 @@ for (const p of wanted) {
     // Claimed before sending: whatever happens next, this post can never appear twice.
     const won = await db.all('INSERT INTO daily_posts (post_key, bot, posted_at) VALUES (?, ?, ?) ON CONFLICT (post_key) DO NOTHING RETURNING post_key', [key, p.bot, now]);
     if (!won.length) continue;
-    const r = await send(p, html, key);
+    const r = await send(p, html, key, unfinished);
     if (r.ok) {
       await db.query('UPDATE daily_posts SET message_id = ? WHERE post_key = ?', [Number(r.id) || null, key]);
       if (made.open) {
         await db.query('INSERT INTO daily_posts (post_key, bot, posted_at) VALUES (?, ?, ?) ON CONFLICT (post_key) DO NOTHING', [`${key}:open`, p.bot, now]);
-      }
+      } else if (unfinished) await db.query('DELETE FROM daily_posts WHERE post_key = ?', [`${key}:open`]);
       await keepText(key, html);
       // First real night post per domestic cup: send the owner a private copy with verification status once.
       if (!toOwner && made.cupCheck?.cups?.length) {
