@@ -177,6 +177,23 @@ await test('engine.js + enforceBadgeLimit paired trim + strip helpers + checkBad
   assert.ok(halfTime({ ...m, state: {} }, { ht: [1, 0], goals: [{ t: 'home', d: "10'", p: 1, name: 'Saka', as: 'Ødegaard' }], reds: [] }, { badges: true, icons: true }).includes(`(${icon('assist', true)} Ødegaard)`));
 });
 
+await test('custom emojis refused or dropped: the fallback is unchanged and the reason is logged without secrets', async () => {
+  const env = { DRY_RUN: 'false', ANIMATED_EMOJI: 'true', CLUB_BADGES: 'true', TG_GROUP_ID: 'G', TG_TOKEN_GENERAL: '1234567:SECRETSECRETSECRETSECRET' };
+  const body = { chat_id: 'G', message_id: 5, rich_message: { html: `<p><tg-emoji emoji-id="${badgeId('359')}">${BADGE_FALLBACK}</tg-emoji> Arsenal</p>` } };
+  const logs = [], error = console.error, realFetch = globalThis.fetch;
+  console.error = (x) => logs.push(x);
+  try {
+    for (const first of [{ ok: false, error_code: 400, description: 'Bad Request: DOCUMENT_INVALID' }, { ok: true, result: { message_id: 5 } }]) {
+      const seen = [];
+      globalThis.fetch = async (_u, i) => { seen.push(JSON.parse(i.body)); return new Response(JSON.stringify(seen.length === 1 ? first : { ok: true, result: { message_id: 5 } })); };
+      assert.equal((await call(env, 'general', 'editMessageText', body)).ok, true);
+      assert.deepEqual(seen.map((x) => x.rich_message.html.includes('<tg-emoji')), [true, false]);
+    }
+  } finally { console.error = error; globalThis.fetch = realFetch; }
+  assert.equal(logs.length, 2);
+  assert.ok(logs[0].includes('DOCUMENT_INVALID') && logs[1].includes('editMessageText') && !logs.join().includes('SECRET'));
+});
+
 await test('score lists: wide gaps around badge, code and score, one match per line, blank line between competitions', async () => {
   const [ARS, CHE] = ['359', '363'].map((id) => `<tg-emoji emoji-id="${badgeId(id)}">${BADGE_FALLBACK}</tg-emoji>`);
   const row = { league: 'eng.1', home_id: '359', away_id: '363', home: 'Arsenal', away: 'Chelsea', home_short: 'Arsenal', away_short: 'Chelsea', home_score: 2, away_score: 1, status: 'live', clock: "30'", state: {} };

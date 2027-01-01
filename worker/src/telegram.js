@@ -124,11 +124,13 @@ export async function call(env, who, method, body = {}) {
   const r = await sendOnce(env, who, method, sendBody);
   // If Telegram explicitly refused custom emoji (4xx, certainly not posted), retry once with no badges and normal emojis.
   if (changed && !r.ok && !r.retry && !r.unknown && EMOJI_REFUSED_RE.test(r.error || '')) {
+    console.error(`custom emojis refused, sent without them: ${r.error}`);
     return sendOnce(env, who, method, fallbackBody);
   }
   // If Telegram silently dropped custom emoji (e.g. Premium ended), edit that message once to remove ▫️,
   // auto-disable custom emojis in D1 (if available), and send one private alert to the owner.
   if (r.ok && changed && r.id && badgesWereDropped(method, sendBody, r.result)) {
+    console.error(`custom emojis missing in the answer to ${method} (bot ${who}, answer has: ${Object.keys(r.result).join(', ')}), cleaned up`);
     const clean = { ...fallbackBody, message_id: r.id };
     delete clean.reply_parameters;
     delete clean.message_thread_id;
